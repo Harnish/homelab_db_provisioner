@@ -59,6 +59,7 @@ type DatabaseServer struct {
 	Name                 string           `json:"name"`
 	RootConnectionString string           `json:"root_connection_string"`
 	DryRun               bool             `json:"dry_run"`
+	Deploy               *DeployConfig    `json:"deploy,omitempty"` // run the server in Kubernetes; root_connection_string is then filled in
 	Databases            []DatabaseConfig `json:"databases"`
 }
 
@@ -210,8 +211,8 @@ func loadConfig() (*Config, error) {
 	}
 
 	for i, server := range config.Servers {
-		if server.RootConnectionString == "" {
-			return nil, fmt.Errorf("server %d: root connection string is required", i)
+		if server.RootConnectionString == "" && server.Deploy == nil {
+			return nil, fmt.Errorf("server %d: root connection string (or a deploy block) is required", i)
 		}
 		if len(server.Databases) == 0 {
 			// A server with no databases is valid — e.g. a freshly added
@@ -254,6 +255,7 @@ func processConfig(config *Config) error {
 	}
 	log.Println("========================================")
 
+	deployPass(config)
 	migrationPass(config)
 
 	// Process each server
@@ -275,6 +277,15 @@ func processConfig(config *Config) error {
 		// no point opening a connection (and eating the retry timeout).
 		if allDatabasesMigrated(server) {
 			log.Printf("All databases on %s have been migrated away, skipping server", serverName)
+			continue
+		}
+
+		if server.RootConnectionString == "" {
+			// A deploy block that hasn't come up yet (see deployPass).
+			log.Printf("No connection string for %s yet, skipping server", serverName)
+			if !server.DryRun {
+				unreachable++
+			}
 			continue
 		}
 

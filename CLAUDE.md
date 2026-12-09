@@ -66,6 +66,10 @@ Config writes use `json.MarshalIndent` and `os.WriteFile` with `0600` permission
 
 All config writes go through `saveConfigFile` (`api.go`), which writes a temp file and renames it. `pg_dump`/`psql` are built with `pgCommand` and the Mongo tools with `runMongoTool`, which keep passwords out of process arguments.
 
+### Deploying servers
+
+`deploy.go`: a `deploy` block on a `DatabaseServer` (`name`, `image`, optional `password`, `storage`, `data_path`) makes `deployPass` (top of `processConfig`, before `migrationPass`) create any missing Secret `<name>-root`, hostPath PV `<namespace>-<name>` (only with `data_path`, which `checkDataPath` keeps under `DEPLOY_DATA_ROOT`; pre-bound via `claimRef`, empty storage class), PVC, Deployment and Service via `ensureDeployed`, then write the derived `root_connection_string` back to the config (`persistRootConnString`) so every other consumer works unchanged. DB type and admin user come from the image name (`imageSpecFor`). Existing objects are never updated; unlabelled ones are refused. The client is `secretsManager` if set, else a lazily built in-cluster one (`deployKube`) so deploys don't switch on Secrets mode. A server whose connection string is still empty is skipped and counted unreachable.
+
 ### DB type detection
 
 `detectDBType` inspects the connection string prefix. MariaDB/MySQL URLs are reformatted from `mariadb://user:pass@host:port/db` to the `go-sql-driver/mysql` DSN `user:pass@tcp(host:port)/db` by `mariaDBDSN` (`backup.go`).
@@ -115,3 +119,4 @@ The end-to-end path is covered by `migrate_integration_test.go` (`//go:build int
 | `ADMIN_SITE` | — | `true` to enable admin HTTP server |
 | `ADMIN_USER` / `ADMIN_PASSWORD` | — | Basic Auth credentials (required when `ADMIN_SITE=true`) |
 | `ADMIN_PORT` | `8080` | Admin server port |
+| `DEPLOY_DATA_ROOT` | — | Base directory for deploy `data_path` (hostPath PVs); unset = `data_path` refused |
