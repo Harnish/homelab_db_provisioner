@@ -136,21 +136,11 @@ func deployClient() (*k8sSecretsManager, error) {
 // left alone; one with d's name that this provisioner didn't create is an
 // error, so a deploy block can't take over another app.
 func (m *k8sSecretsManager) ensureDeployed(ctx context.Context, d DeployConfig) (string, error) {
-	if errs := validation.IsDNS1035Label(d.Name); len(errs) > 0 {
-		return "", fmt.Errorf("invalid deploy name %q: %s", d.Name, strings.Join(errs, "; "))
-	}
-	spec, err := imageSpecFor(d.Image)
-	if err != nil {
+	if err := checkDeploy(d); err != nil {
 		return "", err
 	}
-	storage := d.Storage
-	if storage == "" {
-		storage = "5Gi"
-	}
-	size, err := resource.ParseQuantity(storage)
-	if err != nil {
-		return "", fmt.Errorf("invalid storage %q: %w", storage, err)
-	}
+	spec, _ := imageSpecFor(d.Image)
+	size, _ := resource.ParseQuantity(storageOrDefault(d.Storage))
 
 	secretName := d.Name + "-root"
 	secret, err := m.managedSecret(ctx, secretName)
@@ -171,8 +161,6 @@ func (m *k8sSecretsManager) ensureDeployed(ctx context.Context, d DeployConfig) 
 		password = d.Password
 		if password == "" {
 			password = rand.Text()
-		} else if !urlSafe(password) {
-			return "", fmt.Errorf("deploy password for %s has characters that need URL escaping ; use letters, digits and - . _ ~ $ & + , ; =", d.Name)
 		}
 		if err := m.createSecret(ctx, secretName, map[string][]byte{"password": []byte(password)}); err != nil {
 			return "", err
@@ -197,9 +185,6 @@ func (m *k8sSecretsManager) ensureDeployed(ctx context.Context, d DeployConfig) 
 		// A PV pre-bound to this claim, with no storage class on either side
 		// so the cluster's default provisioner doesn't step in. PVs are
 		// cluster-wide, hence the namespace in the name.
-		if err := checkDataPath(d.DataPath); err != nil {
-			return "", err
-		}
 		pvName := m.namespace + "-" + d.Name
 		noClass := ""
 		pvc.Spec.StorageClassName = &noClass
@@ -275,6 +260,34 @@ func (m *k8sSecretsManager) ensureDeployed(ctx context.Context, d DeployConfig) 
 		RawQuery: spec.query,
 	}
 	return u.String(), nil
+}
+
+func storageOrDefault(s string) string {
+	if s == "" {
+		return "5Gi"
+	}
+	return s
+}
+
+// checkDeploy validates a deploy block. Used by ensureDeployed and by the
+// admin UI before it saves one.
+func checkDeploy(d DeployConfig) error {
+	if errs := validation.IsDNS1035Label(d.Name); len(errs) > 0 {
+		return fmt.Errorf("invalid deploy name %q: %s", d.Name, strings.Join(errs, "; "))
+	}
+	if _, err := imageSpecFor(d.Image); err != nil {
+		return err
+	}
+	if _, err := resource.ParseQuantity(storageOrDefault(d.Storage)); err != nil {
+		return fmt.Errorf("invalid storage %q: %w", d.Storage, err)
+	}
+	if d.Password != "" && !urlSafe(d.Password) {
+		return fmt.Errorf("deploy password for %s has characters that need URL escaping; use letters, digits and - . _ ~ $ & + , ; =", d.Name)
+	}
+	if d.DataPath != "" {
+		return checkDataPath(d.DataPath)
+	}
+	return nil
 }
 
 // checkDataPath keeps hostPath PVs under DEPLOY_DATA_ROOT, so a config entry

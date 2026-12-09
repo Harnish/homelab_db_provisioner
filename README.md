@@ -390,7 +390,7 @@ Then open `http://localhost:8080` in your browser. You will be prompted for the 
 - **Backups**: edit each database's backup settings (enabled, schedule, keep count, restore-on-create). See [Backups](#backups) for what these fields do
 - **Migrations** (PostgreSQL): schedule a move to another PostgreSQL server, optionally dropping the source after a verified copy (you type the database name to confirm), cancel a pending migration, or clear a completed one
 - **Add a database** to any server, with optional custom permissions and backup settings
-- **Add a server**, optionally in dry-run mode (SQL is logged, not executed)
+- **Add a server**, optionally in dry-run mode (SQL is logged, not executed), either from a root connection string or by deploying a new one from an image (the optional "Or deploy a new database server in Kubernetes" section; see [Deploying a Database Server](#deploying-a-database-server))
 - **Guardrails**: password changes, secret rotation, and clearing a migration ask for confirmation, and an edit is refused if its database row was moved or renamed in the config file after the page loaded
 - **Light and dark themes** that follow your operating system setting
 
