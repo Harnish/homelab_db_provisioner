@@ -217,6 +217,7 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
       <div class="server-head">
         <h3 id="server-{{$si}}">{{$server.Name}}</h3>
         <span class="badge">{{dbType $server.RootConnectionString}}</span>
+        {{with $server.Deploy}}<span class="badge">Deployed: <span class="mono">{{.Name}}</span> ({{.Image}})</span>{{end}}
         {{if $server.DryRun}}<span class="badge warn">Dry run: SQL is logged, not executed</span>{{end}}
       </div>
       {{if not $server.Databases}}
@@ -462,7 +463,16 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
   <h2>Add Server</h2>
   <form method="POST" action="/add-server">
     <label>Name <input type="text" name="name" required></label>
-    <label>Root connection string <input type="text" name="root_connection_string" placeholder="postgres://user:pass@host:5432/postgres" autocomplete="off" spellcheck="false" required></label>
+    <label>Root connection string <input type="text" name="root_connection_string" placeholder="postgres://user:pass@host:5432/postgres" autocomplete="off" spellcheck="false"></label>
+    <details class="sub">
+      <summary>Or deploy a new database server in Kubernetes</summary>
+      <p class="hint">Leave the connection string blank. The provisioner creates a Secret, volume, Deployment and Service, then fills the connection string in.</p>
+      <label>Kubernetes name <input type="text" name="deploy_name" placeholder="pg18" autocomplete="off" spellcheck="false"></label>
+      <label>Image <input type="text" name="deploy_image" placeholder="postgres:18" autocomplete="off" spellcheck="false"></label>
+      <label>Root password (blank to generate one) <input type="password" name="deploy_password" autocomplete="new-password"></label>
+      <label>Storage <input type="text" name="deploy_storage" placeholder="5Gi" autocomplete="off" spellcheck="false"></label>
+      <label>Host data path (blank for the default storage class) <input type="text" name="deploy_data_path" placeholder="/disks/Data8/pg18" autocomplete="off" spellcheck="false"></label>
+    </details>
     <label class="check"><input type="checkbox" name="dry_run"> Dry run (log SQL, don't execute it)</label>
     <button type="submit" class="primary">Add Server</button>
   </form>
@@ -1454,15 +1464,32 @@ func handleAddServer(configPath string) http.HandlerFunc {
 
 		name := strings.TrimSpace(r.FormValue("name"))
 		rootConnStr := strings.TrimSpace(r.FormValue("root_connection_string"))
-		if name == "" || rootConnStr == "" {
-			http.Error(w, "name and root_connection_string are required", http.StatusBadRequest)
+		var deploy *DeployConfig
+		if dn, di := strings.TrimSpace(r.FormValue("deploy_name")), strings.TrimSpace(r.FormValue("deploy_image")); dn != "" || di != "" {
+			deploy = &DeployConfig{
+				Name:     dn,
+				Image:    di,
+				Password: r.FormValue("deploy_password"),
+				Storage:  strings.TrimSpace(r.FormValue("deploy_storage")),
+				DataPath: strings.TrimSpace(r.FormValue("deploy_data_path")),
+			}
+		}
+		if name == "" || (rootConnStr == "") == (deploy == nil) {
+			http.Error(w, "name and either root_connection_string or a deploy name and image are required", http.StatusBadRequest)
 			return
+		}
+		if deploy != nil {
+			if err := checkDeploy(*deploy); err != nil {
+				http.Redirect(w, r, "/?msg="+url.QueryEscape("Error: "+err.Error()), http.StatusSeeOther)
+				return
+			}
 		}
 
 		newServer := DatabaseServer{
 			Name:                 name,
 			RootConnectionString: rootConnStr,
 			DryRun:               r.FormValue("dry_run") == "on",
+			Deploy:               deploy,
 			Databases:            []DatabaseConfig{},
 		}
 
@@ -1485,6 +1512,11 @@ func handleAddServer(configPath string) http.HandlerFunc {
 				http.Redirect(w, r, "/?msg="+url.QueryEscape("Error: a server named "+name+" already exists"), http.StatusSeeOther)
 				return
 			}
+			// Two entries with one deploy name would share one database server.
+			if deploy != nil && existing.Deploy != nil && existing.Deploy.Name == deploy.Name {
+				http.Redirect(w, r, "/?msg="+url.QueryEscape("Error: server "+existing.Name+" already deploys "+deploy.Name), http.StatusSeeOther)
+				return
+			}
 		}
 		cfg.Servers = append(cfg.Servers, newServer)
 
@@ -1492,6 +1524,10 @@ func handleAddServer(configPath string) http.HandlerFunc {
 			http.Redirect(w, r, "/?msg="+url.QueryEscape(writeConfigErrMsg(err)), http.StatusSeeOther)
 			return
 		}
-		http.Redirect(w, r, "/?msg="+url.QueryEscape("Server added"), http.StatusSeeOther)
+		msg := "Server added"
+		if deploy != nil {
+			msg = "Server added; " + deploy.Name + " is deployed on the next pass"
+		}
+		http.Redirect(w, r, "/?msg="+url.QueryEscape(msg), http.StatusSeeOther)
 	}
 }

@@ -298,18 +298,26 @@ func readNamespaceFile(path string) (string, error) {
 // USE_KUBERNETES_SECRETS only works inside a Kubernetes pod: it fails fast
 // (log.Fatal) rather than let the provisioner run with unmanaged passwords.
 func initK8sSecretsManager() *k8sSecretsManager {
+	m, err := newInClusterManager()
+	if err != nil {
+		log.Fatalf("USE_KUBERNETES_SECRETS=true: %v", err)
+	}
+	log.Printf("k8s-secrets: enabled, namespace=%s", m.namespace)
+	return m
+}
+
+func newInClusterManager() (*k8sSecretsManager, error) {
 	config, err := rest.InClusterConfig()
 	if err != nil {
-		log.Fatalf("USE_KUBERNETES_SECRETS=true requires running inside a Kubernetes pod: %v", err)
+		return nil, fmt.Errorf("not running inside a Kubernetes pod: %w", err)
 	}
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
-		log.Fatalf("failed to create Kubernetes client: %v", err)
+		return nil, fmt.Errorf("create Kubernetes client: %w", err)
 	}
 	namespace, err := readNamespaceFile(serviceAccountNamespaceFile)
 	if err != nil {
-		log.Fatalf("failed to determine Kubernetes namespace: %v", err)
+		return nil, fmt.Errorf("determine Kubernetes namespace: %w", err)
 	}
-	log.Printf("k8s-secrets: enabled, namespace=%s", namespace)
-	return &k8sSecretsManager{client: clientset, namespace: namespace}
+	return &k8sSecretsManager{client: clientset, namespace: namespace}, nil
 }

@@ -106,6 +106,13 @@ Create a `config.json` file with your database server configurations. You can ma
     - PostgreSQL: `postgres://user:pass@host:port/database?sslmode=disable`
     - MariaDB: `mariadb://user:pass@host:port/` or `mysql://user:pass@host:port/`
     - MongoDB: `mongodb://user:pass@host:port/admin` or `mongodb+srv://user:pass@host/admin`
+    - Leave it out when `deploy` is set; the provisioner fills it in.
+  - `deploy`: Optional. Have the provisioner run this server in Kubernetes (see [Deploying a Database Server](#deploying-a-database-server))
+    - `name`: Kubernetes name of the Deployment and Service (lowercase letters, digits and `-`)
+    - `image`: Database image, e.g. `postgres:18`, `mariadb:11`, `mongo:8`
+    - `password`: Root password. Leave it out to generate one.
+    - `storage`: Size of the data volume (default `5Gi`)
+    - `data_path`: Optional host directory for the data, e.g. `/disks/Data1/k3s/pg18/data`. Creates a `hostPath` PersistentVolume bound to the claim; without it the claim uses the default storage class. Must be under `DEPLOY_DATA_ROOT`; without that variable `data_path` is refused.
   - `databases`: Array of database configurations for this server
     - `database`: Name of the database to create. Names (and `user`) may use letters, digits and `_ $ . -`, up to 63 characters, and can't start with `.`, `$` or `-`.
     - `user`: Username to create/manage
@@ -383,7 +390,7 @@ Then open `http://localhost:8080` in your browser. You will be prompted for the 
 - **Backups**: edit each database's backup settings (enabled, schedule, keep count, restore-on-create). See [Backups](#backups) for what these fields do
 - **Migrations** (PostgreSQL): schedule a move to another PostgreSQL server, optionally dropping the source after a verified copy (you type the database name to confirm), cancel a pending migration, or clear a completed one
 - **Add a database** to any server, with optional custom permissions and backup settings
-- **Add a server**, optionally in dry-run mode (SQL is logged, not executed)
+- **Add a server**, optionally in dry-run mode (SQL is logged, not executed), either from a root connection string or by deploying a new one from an image (the optional "Or deploy a new database server in Kubernetes" section; see [Deploying a Database Server](#deploying-a-database-server))
 - **Guardrails**: password changes, secret rotation, and clearing a migration ask for confirmation, and an edit is refused if its database row was moved or renamed in the config file after the page loaded
 - **Light and dark themes** that follow your operating system setting
 
@@ -525,6 +532,13 @@ rules:
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["get", "list", "create", "update", "patch"]
+# Only needed for servers with a "deploy" block.
+- apiGroups: [""]
+  resources: ["services", "persistentvolumeclaims"]
+  verbs: ["get", "create"]
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  verbs: ["get", "create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -538,6 +552,29 @@ subjects:
 roleRef:
   kind: Role
   name: homelab-db-provisioner-secrets
+  apiGroup: rbac.authorization.k8s.io
+---
+# Only needed for deploy blocks with data_path: PersistentVolumes are cluster-wide.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: homelab-db-provisioner-pv
+rules:
+- apiGroups: [""]
+  resources: ["persistentvolumes"]
+  verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: homelab-db-provisioner-pv
+subjects:
+- kind: ServiceAccount
+  name: homelab-db-provisioner
+  namespace: default
+roleRef:
+  kind: ClusterRole
+  name: homelab-db-provisioner-pv
   apiGroup: rbac.authorization.k8s.io
 ```
 
@@ -583,6 +620,42 @@ With the admin UI enabled, each database row shows its Secret name and a
 Secret in place — the provisioner picks up the new password on its next
 reconcile pass (immediately in watch mode). There is no automatic rotation
 schedule; rotation is manual.
+
+## Deploying a Database Server
+
+Give a server a `deploy` block instead of a `root_connection_string`, and the
+provisioner runs the database server for you in its own namespace:
+
+```json
+{
+  "name": "Postgres 18",
+  "deploy": { "name": "pg18", "image": "postgres:18" },
+  "databases": [{ "database": "app_db", "user": "app_user", "password": "..." }]
+}
+```
+
+On each pass, if any of these are missing it creates them, all named `pg18`
+except the Secret:
+
+- Secret `pg18-root` (key `password`): the root password, from `deploy.password` or generated
+- With `data_path`: PersistentVolume `<namespace>-pg18` (`hostPath`, created if the directory is missing, `Retain`), reserved for the claim
+- PersistentVolumeClaim (`ReadWriteOnce`, `storage` size; default storage class unless `data_path` is set)
+- Deployment (1 replica, `Recreate`) running `image` with the password from the Secret
+- Service on the database's port
+
+It then writes `root_connection_string` into the config (e.g.
+`postgres://postgres:<pw>@pg18.<namespace>.svc:5432/postgres?sslmode=disable`)
+and provisions `databases` on it as usual. Backups, migrations and the admin
+UI use that connection string. Until the pod is ready the server counts as
+unreachable, so watch mode retries a minute later.
+
+- The database type comes from the image name: `postgres`/`postgis`, `mariadb`/`mysql`, or `mongo`.
+- The default admin user is used: `postgres` for PostgreSQL, `root` for MariaDB/MySQL and MongoDB.
+- Existing objects are never changed. Changing `image`, `password` or `storage` later has no effect; edit or delete the objects with `kubectl`. The images only read the password when they first set up the volume, so the Secret's password wins over a changed `deploy.password`.
+- An object with that name that the provisioner didn't create (no `app.kubernetes.io/managed-by: homelab-db-provisioner` label) is an error, not taken over.
+- A set `password` may only use letters, digits and `- . _ ~ $ & + , ; =`, so it can go in a connection string unescaped.
+- `hostPath` is a directory on whichever node runs the pod, so `data_path` must be on storage every node mounts at the same path (e.g. NFS), or the data stays behind when the pod moves.
+- Needs to run inside a Kubernetes pod (with or without `USE_KUBERNETES_SECRETS`) and the extra RBAC rules for services, persistentvolumeclaims and deployments shown in [Required RBAC](#required-rbac), plus the `homelab-db-provisioner-pv` ClusterRole when `data_path` is used.
 
 ## Backups
 
@@ -690,6 +763,7 @@ Add a PersistentVolumeClaim and mount it at the same path as the config director
 | `ADMIN_USER` | — | Basic Auth username for admin UI (required when `ADMIN_SITE=true`) |
 | `ADMIN_PASSWORD` | — | Basic Auth password for admin UI (required when `ADMIN_SITE=true`) |
 | `ADMIN_PORT` | `8080` | Port for the admin web UI |
+| `DEPLOY_DATA_ROOT` | — | Directory every deploy `data_path` must be under (e.g. `/disks`). Unset = `data_path` is refused. See [Deploying a Database Server](#deploying-a-database-server). |
 | `USE_KUBERNETES_SECRETS` | `false` | `true` to generate per-database passwords into Kubernetes Secrets instead of using `config.json` passwords. Requires running inside a Kubernetes pod. See [Kubernetes Secrets Mode](#kubernetes-secrets-mode). |
 
 ## Security Considerations

@@ -1619,3 +1619,61 @@ func TestAdmin_RejectsCrossSiteWrites(t *testing.T) {
 		}
 	}
 }
+
+func TestAddServer_Deploy(t *testing.T) {
+	t.Setenv("ADMIN_USER", "admin")
+	t.Setenv("ADMIN_PASSWORD", "secret")
+	t.Setenv("DEPLOY_DATA_ROOT", "/disks")
+	path := makeTestConfig(t, testConfigJSON)
+	h := newAdminHandler(path)
+
+	w := postAdminForm(t, h, "/add-server", url.Values{
+		"name": {"PG 18"}, "deploy_name": {"pg18"}, "deploy_image": {"postgres:18"},
+		"deploy_data_path": {"/disks/Data8/pg18"},
+	})
+	if loc := w.Header().Get("Location"); w.Code != http.StatusSeeOther || strings.Contains(loc, "Error") {
+		t.Fatalf("add deploy server: %d %q", w.Code, loc)
+	}
+	cfg, err := loadConfigFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Servers[1]
+	if got.RootConnectionString != "" || got.Deploy == nil ||
+		*got.Deploy != (DeployConfig{Name: "pg18", Image: "postgres:18", DataPath: "/disks/Data8/pg18"}) {
+		t.Errorf("saved server = %+v deploy=%+v", got, got.Deploy)
+	}
+
+	// The page shows the deploy section and the deployed server's badge.
+	req := httptest.NewRequest("GET", "/", nil)
+	req.SetBasicAuth("admin", "secret")
+	page := httptest.NewRecorder()
+	h.ServeHTTP(page, req)
+	if body := page.Body.String(); !strings.Contains(body, `name="deploy_image"`) || !strings.Contains(body, "Deployed:") {
+		t.Error("index page lacks the deploy form fields or badge")
+	}
+
+	// Rejected, nothing saved: same deploy name, bad image, data_path outside
+	// DEPLOY_DATA_ROOT.
+	for _, form := range []url.Values{
+		{"name": {"Other"}, "deploy_name": {"pg18"}, "deploy_image": {"postgres:18"}},
+		{"name": {"Other"}, "deploy_name": {"cache"}, "deploy_image": {"redis:7"}},
+		{"name": {"Other"}, "deploy_name": {"pgx"}, "deploy_image": {"postgres:18"}, "deploy_data_path": {"/etc"}},
+	} {
+		w := postAdminForm(t, h, "/add-server", form)
+		if !strings.Contains(w.Header().Get("Location"), "Error") {
+			t.Errorf("form %v: want error, got %q", form, w.Header().Get("Location"))
+		}
+	}
+	// A connection string and a deploy block together is ambiguous.
+	w = postAdminForm(t, h, "/add-server", url.Values{
+		"name": {"Both"}, "root_connection_string": {"postgres://r:p@x/postgres"},
+		"deploy_name": {"both"}, "deploy_image": {"postgres:18"},
+	})
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("both given: got %d, want 400", w.Code)
+	}
+	if cfg, _ := loadConfigFile(path); len(cfg.Servers) != 2 {
+		t.Errorf("rejected forms changed the config: %d servers", len(cfg.Servers))
+	}
+}
