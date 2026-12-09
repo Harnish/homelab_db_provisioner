@@ -5,6 +5,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -145,6 +146,31 @@ func TestMigration_FailureRemovesIncompleteTarget(t *testing.T) {
 		}
 		if exists {
 			t.Fatalf("attempt %d: incomplete target database was left behind", attempt)
+		}
+	}
+}
+
+// pgCommand must run the client matching each server's major version, or
+// pg_dump aborts on a newer server. Needs the versioned client directories
+// (as in the Docker image), e.g. /usr/libexec/postgresql18.
+func TestPgCommand_PicksServerVersion(t *testing.T) {
+	for _, env := range []string{"MIGRATE_SOURCE_CONN", "MIGRATE_TARGET_CONN"} {
+		conn := os.Getenv(env)
+		if conn == "" {
+			t.Skipf("%s not set", env)
+		}
+		major := serverMajor(conn)
+		if major == 0 {
+			t.Fatalf("%s: could not read server version", env)
+		}
+		want := fmt.Sprintf("/postgresql%d/pg_dump", major)
+		if _, err := os.Stat(pgLibexec + want); err != nil {
+			t.Skipf("no client for PostgreSQL %d installed", major)
+		}
+		if cmd := pgCommand("pg_dump", conn, "--schema-only"); !strings.HasSuffix(cmd.Path, want) {
+			t.Errorf("%s (PostgreSQL %d): ran %s, want ...%s", env, major, cmd.Path, want)
+		} else if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: pg_dump failed: %v\n%s", env, err, out)
 		}
 	}
 }

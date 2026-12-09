@@ -135,3 +135,23 @@ func TestBackupDue(t *testing.T) {
 		t.Error("disabled backup taken")
 	}
 }
+
+func TestPgBinary(t *testing.T) {
+	pgLibexec = t.TempDir()
+	defer func() { pgLibexec = "/usr/libexec" }()
+	dir := filepath.Join(pgLibexec, "postgresql18")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pg_dump"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := pgBinary("pg_dump", 18); got != filepath.Join(dir, "pg_dump") {
+		t.Errorf("major 18 = %q", got)
+	}
+	for _, major := range []int{0, 17} { // unknown server, or no client installed for it
+		if got := pgBinary("pg_dump", major); got != "pg_dump" {
+			t.Errorf("major %d = %q, want pg_dump", major, got)
+		}
+	}
+}

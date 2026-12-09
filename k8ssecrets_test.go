@@ -159,6 +159,27 @@ func TestReconcilePassword_BackfillsConnectionStringOnExisting(t *testing.T) {
 	}
 }
 
+// After a migration the entry moves to another server; the stored
+// connection_string must follow it, keeping the password.
+func TestReconcilePassword_RepointsConnectionStringToNewServer(t *testing.T) {
+	client := fake.NewSimpleClientset(managedTestSecret("app-db-credentials", map[string][]byte{
+		"password":          []byte("pw"),
+		"connection_string": []byte("postgres://app_user:pw@postgresql18:5432/app_db"),
+	}))
+	m := &k8sSecretsManager{client: client, namespace: "default"}
+
+	db := DatabaseConfig{Database: "app_db", User: "app_user", RequiresConnectString: true, K8sSecret: "app-db-credentials"}
+	pw, err := m.reconcilePassword(context.Background(), "postgres://postgres:root@postgresql19.default.svc:5432/postgres?sslmode=disable", db)
+	if err != nil || pw != "pw" {
+		t.Fatalf("reconcilePassword() = %q, %v", pw, err)
+	}
+	secret, _ := client.CoreV1().Secrets("default").Get(context.Background(), "app-db-credentials", metav1.GetOptions{})
+	want := "postgres://app_user:pw@postgresql19.default.svc:5432/app_db?sslmode=disable"
+	if got := string(secret.Data["connection_string"]); got != want {
+		t.Errorf("connection_string = %q, want %q", got, want)
+	}
+}
+
 func TestReconcilePassword_ReusesExisting(t *testing.T) {
 	client := fake.NewSimpleClientset(managedTestSecret("app-db-credentials", map[string][]byte{"password": []byte("existing-secret-password")}))
 	m := &k8sSecretsManager{client: client, namespace: "default"}
