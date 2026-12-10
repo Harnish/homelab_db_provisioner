@@ -53,6 +53,14 @@ type DatabaseConfig struct {
 	K8sSecret             string         `json:"k8s_secret,omitempty"`    // name of the Kubernetes Secret holding the password; empty means Password is used
 	MirrorSecret          string         `json:"mirror_secret,omitempty"` // transition aid: publish the config password to this Secret without making the Secret the source of truth
 	Migrate               *MigrateConfig `json:"migrate,omitempty"`
+	MigratedFrom          *MigratedFrom  `json:"migrated_from,omitempty"` // set when a migration moved this entry here; cleared when the operator confirms the app follow-up
+}
+
+// MigratedFrom records where a migrated entry came from, so the admin UI can
+// remind the operator to repoint the app until they dismiss it.
+type MigratedFrom struct {
+	Server string `json:"server"`
+	At     string `json:"at,omitempty"` // RFC3339
 }
 
 type DatabaseServer struct {

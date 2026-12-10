@@ -1718,3 +1718,32 @@ func TestServerActive_AddAndToggle(t *testing.T) {
 		t.Fatal("deactivate did not stick")
 	}
 }
+
+func TestMigratedFrom_ShownAndDismissed(t *testing.T) {
+	t.Setenv("ADMIN_USER", "admin")
+	t.Setenv("ADMIN_PASSWORD", "secret")
+	path := makeTestConfig(t, `{"servers": [{"name": "Test Server", "root_connection_string": "postgres://root:pass@pg19.default.svc:5432/postgres",
+	  "databases": [{"database": "mydb", "user": "myuser", "password": "mypass", "migrated_from": {"server": "Old PG", "at": "2026-12-10T12:47:09Z"}}]}]}`)
+	h := newAdminHandler(path)
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.SetBasicAuth("admin", "secret")
+	page := httptest.NewRecorder()
+	h.ServeHTTP(page, req)
+	body := page.Body.String()
+	for _, want := range []string{"Moved here", "Manual step", "pg19.default.svc:5432", "need repointing", `name="dismiss_followup"`} {
+		if !strings.Contains(body, want) && !strings.Contains(body, strings.Replace(want, "need ", "needs ", 1)) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+
+	postAdminForm(t, h, "/migrate-database", url.Values{"server_index": {"0"}, "db_index": {"0"},
+		"server": {"Test Server"}, "database": {"mydb"}, "dismiss_followup": {"1"}})
+	cfg, err := loadConfigFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := cfg.Servers[0].Databases[0]; d.MigratedFrom != nil || d.Migrate != nil {
+		t.Errorf("after dismiss: migrated_from=%+v migrate=%+v", d.MigratedFrom, d.Migrate)
+	}
+}
