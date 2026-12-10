@@ -79,9 +79,10 @@ func TestMigration_EndToEnd(t *testing.T) {
 	var got Config
 	data, _ := os.ReadFile(path)
 	json.Unmarshal(data, &got)
-	m := got.Servers[0].Databases[0].Migrate
-	if m == nil || !m.Completed || m.Error != "" {
-		t.Fatalf("migration not completed cleanly: %+v", m)
+	// A clean success moves the entry onto the target server.
+	if len(got.Servers[0].Databases) != 0 || len(got.Servers[1].Databases) != 1 ||
+		got.Servers[1].Databases[0].Database != "mige2e" || got.Servers[1].Databases[0].Migrate != nil {
+		t.Fatalf("migration not completed cleanly: src=%+v tgt=%+v", got.Servers[0].Databases, got.Servers[1].Databases)
 	}
 
 	tgtDBConn, _ := connStrWithDB(tgtConn, "mige2e")
