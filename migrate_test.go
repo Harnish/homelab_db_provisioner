@@ -280,3 +280,34 @@ func TestPersistMigrate_CompletedStaysWhenTargetHasEntryOrErrored(t *testing.T) 
 		})
 	}
 }
+
+// An inactive server is listed but never touched: no connection, no deploy,
+// no migration onto it, and it doesn't count as unreachable.
+func TestProcessConfig_InactiveServerIsSkipped(t *testing.T) {
+	off := false
+	cfg := Config{Servers: []DatabaseServer{
+		{Name: "old-pg", Active: &off, RootConnectionString: "", Deploy: &DeployConfig{Name: "pg20", Image: "postgres:20"}},
+		{Name: "src", RootConnectionString: "postgres://r:p@127.0.0.1:1/postgres", Databases: []DatabaseConfig{{
+			Database: "app", User: "app", Password: "pw",
+			Migrate: &MigrateConfig{TargetServer: "old-pg"},
+		}}},
+	}}
+	path := writeTempConfig(t, cfg)
+	t.Setenv("CONFIG_PATH", path)
+
+	migrationPass(&cfg)
+	deployPass(&cfg)
+
+	got := readConfig(t, path)
+	if m := got.Servers[1].Databases[0].Migrate; m == nil || m.Error != "" || m.Completed {
+		t.Errorf("migration onto an inactive server ran: %+v", m)
+	}
+	if got.Servers[0].RootConnectionString != "" {
+		t.Error("inactive server was deployed")
+	}
+
+	cfg.Servers = cfg.Servers[:1]
+	if err := processConfig(&cfg); err != nil {
+		t.Errorf("inactive server counted as a failure: %v", err)
+	}
+}

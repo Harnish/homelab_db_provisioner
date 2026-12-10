@@ -107,6 +107,7 @@ Create a `config.json` file with your database server configurations. You can ma
     - MariaDB: `mariadb://user:pass@host:port/` or `mysql://user:pass@host:port/`
     - MongoDB: `mongodb://user:pass@host:port/admin` or `mongodb+srv://user:pass@host/admin`
     - Leave it out when `deploy` is set; the provisioner fills it in.
+  - `active`: Optional, default `true`. Set `false` to keep a server in the config and the admin UI without using it: the provisioner doesn't deploy it, connect to it, migrate databases onto it or back it up until it is activated (in the UI, or by setting it back to `true` or removing the field). Deactivating a server that is already deployed doesn't stop it.
   - `deploy`: Optional. Have the provisioner run this server in Kubernetes (see [Deploying a Database Server](#deploying-a-database-server))
     - `name`: Kubernetes name of the Deployment and Service (lowercase letters, digits and `-`)
     - `image`: Database image, e.g. `postgres:18`, `mariadb:11`, `mongo:8`
@@ -390,6 +391,7 @@ Then open `http://localhost:8080` in your browser. You will be prompted for the 
 - **Backups**: edit each database's backup settings (enabled, schedule, keep count, restore-on-create). See [Backups](#backups) for what these fields do
 - **Migrations** (PostgreSQL): schedule a move to another PostgreSQL server, optionally dropping the source after a verified copy (you type the database name to confirm), cancel a pending migration, or clear a completed one. A successful migration moves the database's entry onto the target server, so it is listed, provisioned and backed up there
 - **Add a database** to any server, with optional custom permissions and backup settings
+- **Activate or deactivate a server**: an inactive server stays listed (handy for servers you support but don't run yet) and nothing deploys, connects to or backs it up. New servers are active unless you uncheck "Active" when adding them
 - **Add a server**, optionally in dry-run mode (SQL is logged, not executed), either from a root connection string or by deploying a new one from an image (the optional "Or deploy a new database server in Kubernetes" section; see [Deploying a Database Server](#deploying-a-database-server))
 - **Guardrails**: password changes, secret rotation, and clearing a migration ask for confirmation, and an edit is refused if its database row was moved or renamed in the config file after the page loaded
 - **Light and dark themes** that follow your operating system setting
@@ -440,7 +442,7 @@ curl -s -u "$ADMIN_USER:$ADMIN_PASSWORD" -X POST http://localhost:8080/api/serve
 ```bash
 curl -s -u "$ADMIN_USER:$ADMIN_PASSWORD" -X PATCH http://localhost:8080/api/servers/0 \
   -H "Content-Type: application/json" \
-  -d '{"dry_run":true}'
+  -d '{"dry_run":true}'   # or '{"active":false}' to deactivate it
 ```
 
 **Delete a server:**
