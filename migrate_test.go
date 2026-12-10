@@ -228,3 +228,55 @@ func TestProcessConfig_FailedMigrationIsNotRetried(t *testing.T) {
 		t.Fatalf("failed migration was retried and its error replaced: %+v", got)
 	}
 }
+
+func TestPersistMigrate_CompletedMovesEntryToTarget(t *testing.T) {
+	cfg := Config{Servers: []DatabaseServer{
+		{Name: "old-pg", RootConnectionString: "postgres://r:p@old/postgres", Databases: []DatabaseConfig{
+			{Database: "keep", User: "keep"},
+			{Database: "app", User: "app", Migrate: &MigrateConfig{TargetServer: "new-pg"}},
+		}},
+		{Name: "new-pg", RootConnectionString: "postgres://r:p@new/postgres"},
+	}}
+	path := writeTempConfig(t, cfg)
+
+	persistMigrate(path, "old-pg", "app", MigrateConfig{TargetServer: "new-pg", Completed: true, CompletedAt: "now"})
+
+	got := readConfig(t, path)
+	if src := got.Servers[0].Databases; len(src) != 1 || src[0].Database != "keep" {
+		t.Errorf("source databases = %+v, want only keep", src)
+	}
+	tgt := got.Servers[1].Databases
+	if len(tgt) != 1 || tgt[0].Database != "app" || tgt[0].User != "app" || tgt[0].Migrate != nil {
+		t.Errorf("target databases = %+v, want app without a migrate block", tgt)
+	}
+}
+
+func TestPersistMigrate_CompletedStaysWhenTargetHasEntryOrErrored(t *testing.T) {
+	for name, tc := range map[string]struct {
+		target []DatabaseConfig
+		errMsg string
+	}{
+		"target already lists it": {target: []DatabaseConfig{{Database: "app", User: "other"}}},
+		"source drop failed":      {errMsg: "migration succeeded but source drop failed: x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := Config{Servers: []DatabaseServer{
+				{Name: "old-pg", RootConnectionString: "postgres://r:p@old/postgres", Databases: []DatabaseConfig{
+					{Database: "app", User: "app", Migrate: &MigrateConfig{TargetServer: "new-pg"}},
+				}},
+				{Name: "new-pg", RootConnectionString: "postgres://r:p@new/postgres", Databases: tc.target},
+			}}
+			path := writeTempConfig(t, cfg)
+
+			persistMigrate(path, "old-pg", "app", MigrateConfig{TargetServer: "new-pg", Completed: true, Error: tc.errMsg})
+
+			got := readConfig(t, path)
+			if src := got.Servers[0].Databases; len(src) != 1 || src[0].Migrate == nil || !src[0].Migrate.Completed {
+				t.Errorf("source databases = %+v, want the completed tombstone kept", src)
+			}
+			if len(got.Servers[1].Databases) != len(tc.target) {
+				t.Errorf("target databases = %+v, want unchanged", got.Servers[1].Databases)
+			}
+		})
+	}
+}
