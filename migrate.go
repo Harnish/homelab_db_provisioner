@@ -67,6 +67,9 @@ func persistMigrate(configPath, serverName, database string, m MigrateConfig) {
 			}
 			mc := m
 			d.Migrate = &mc
+			if m.Completed && m.Error == "" {
+				relocateMigrated(cfg, si, di)
+			}
 			if err := saveConfigFile(configPath, cfg); err != nil {
 				log.Printf("migrate: persist write: %v", err)
 			}
@@ -74,6 +77,32 @@ func persistMigrate(configPath, serverName, database string, m MigrateConfig) {
 		}
 	}
 	log.Printf("migrate: %s/%s no longer in config, result not recorded", serverName, database)
+}
+
+// relocateMigrated moves a successfully migrated entry onto its target server,
+// so the target lists it and provisions and backs it up from now on. If the
+// target already has an entry by that name, or is gone, the completed entry
+// stays on the source as a tombstone for the operator.
+func relocateMigrated(cfg *Config, si, di int) {
+	src := &cfg.Servers[si]
+	d := src.Databases[di]
+	for ti := range cfg.Servers {
+		t := &cfg.Servers[ti]
+		if t.Name != d.Migrate.TargetServer || ti == si {
+			continue
+		}
+		for _, e := range t.Databases {
+			if e.Database == d.Database {
+				log.Printf("migrate: %s already lists %s; leaving the completed entry on %s", t.Name, d.Database, src.Name)
+				return
+			}
+		}
+		log.Printf("migrate: moved %s from %s to %s in the config", d.Database, src.Name, t.Name)
+		d.Migrate = nil
+		t.Databases = append(t.Databases, d)
+		src.Databases = append(src.Databases[:di], src.Databases[di+1:]...)
+		return
+	}
 }
 
 func runMigration(config *Config, serverIdx int, source DatabaseServer, dbIdx int, db DatabaseConfig, configPath string) {

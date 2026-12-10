@@ -135,17 +135,27 @@ func (m *k8sSecretsManager) reconcilePassword(ctx context.Context, rootConnStr s
 		if !ok || len(pw) == 0 {
 			return "", fmt.Errorf("secret %s exists but has no password key", name)
 		}
-		if db.RequiresConnectString && len(secret.Data["connection_string"]) == 0 {
+		if db.RequiresConnectString {
+			// Rewritten whenever it differs, not just when missing: after a
+			// migration the entry moves to the new server, and the app must
+			// follow it there.
 			connStr, err := buildConnectString(rootConnStr, db, string(pw))
 			if err != nil {
 				return "", fmt.Errorf("build connection string for %s: %w", name, err)
 			}
-			secret = secret.DeepCopy()
-			secret.Data["connection_string"] = []byte(connStr)
-			if _, err := m.client.CoreV1().Secrets(m.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
-				return "", fmt.Errorf("update secret %s with connection_string: %w", name, err)
+			if old := secret.Data["connection_string"]; !bytes.Equal(old, []byte(connStr)) {
+				secret = secret.DeepCopy()
+				secret.Data["connection_string"] = []byte(connStr)
+				delete(secret.StringData, "connection_string")
+				if _, err := m.client.CoreV1().Secrets(m.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+					return "", fmt.Errorf("update secret %s with connection_string: %w", name, err)
+				}
+				verb := "updated"
+				if len(old) == 0 {
+					verb = "added"
+				}
+				log.Printf("k8s-secrets: %s connection_string in secret %s", verb, name)
 			}
-			log.Printf("k8s-secrets: added connection_string to existing secret %s", name)
 		}
 		return string(pw), nil
 	}

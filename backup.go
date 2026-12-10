@@ -3,6 +3,7 @@ package main
 import (
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"net"
@@ -142,6 +143,7 @@ func createPrivate(path string) (*os.File, error) {
 // passed in PGPASSWORD rather than on the command line, where any local user
 // could read it from the process list.
 func pgCommand(name, connStr string, args ...string) *exec.Cmd {
+	bin := pgBinary(name, serverMajor(connStr)) // before the password is moved out of connStr
 	env := os.Environ()
 	if u, err := url.Parse(connStr); err == nil && u.User != nil {
 		if pw, ok := u.User.Password(); ok {
@@ -150,9 +152,43 @@ func pgCommand(name, connStr string, args ...string) *exec.Cmd {
 			connStr = u.String()
 		}
 	}
-	cmd := exec.Command(name, append(append([]string{"--no-password"}, args...), connStr)...)
+	cmd := exec.Command(bin, append(append([]string{"--no-password"}, args...), connStr)...)
 	cmd.Env = env
 	return cmd
+}
+
+// pgLibexec holds one client directory per major version (Alpine's
+// postgresqlNN-client packages), e.g. /usr/libexec/postgresql18/pg_dump.
+var pgLibexec = "/usr/libexec"
+
+// pgBinary picks the client tool matching the server's major version:
+// pg_dump refuses a newer server, and a newer pg_dump's output may not load
+// into an older one. Falls back to the default on PATH.
+func pgBinary(name string, major int) string {
+	if major > 0 {
+		p := filepath.Join(pgLibexec, fmt.Sprintf("postgresql%d", major), name)
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return name
+}
+
+// serverMajor returns the PostgreSQL major version at connStr, or 0 if the
+// server can't be asked (the tool then reports the real error).
+func serverMajor(connStr string) int {
+	db, err := sql.Open("postgres", connStr)
+	if err != nil {
+		return 0
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var num int
+	if err := db.QueryRowContext(ctx, "SHOW server_version_num").Scan(&num); err != nil {
+		return 0
+	}
+	return num / 10000
 }
 
 // connStrWithDB rewrites a root connection URL to point at a specific database.
