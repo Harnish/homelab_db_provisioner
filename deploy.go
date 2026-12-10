@@ -86,7 +86,7 @@ func urlSafe(pw string) bool {
 func deployPass(config *Config) {
 	for i := range config.Servers {
 		s := &config.Servers[i]
-		if s.Deploy == nil {
+		if s.Deploy == nil || !s.IsActive() {
 			continue
 		}
 		if s.DryRun {

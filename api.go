@@ -103,6 +103,7 @@ type serverResponse struct {
 	Name                 string             `json:"name"`
 	RootConnectionString string             `json:"root_connection_string"`
 	DryRun               bool               `json:"dry_run"`
+	Active               bool               `json:"active"`
 	Databases            []databaseResponse `json:"databases"`
 }
 
@@ -116,6 +117,7 @@ func toServerResponse(si int, s DatabaseServer) serverResponse {
 		Name:                 s.Name,
 		RootConnectionString: redactConnString(s.RootConnectionString),
 		DryRun:               s.DryRun,
+		Active:               s.IsActive(),
 		Databases:            dbs,
 	}
 }
@@ -140,6 +142,16 @@ func redactConnString(s string) string {
 		return s
 	}
 	return s[:i+3] + rest[:colon+1] + redactedPassword + rest[at:]
+}
+
+// inactiveOnly stores the active flag only when it is false, so active
+// servers keep the config free of "active": true.
+func inactiveOnly(active *bool) *bool {
+	if active == nil || *active {
+		return nil
+	}
+	f := false
+	return &f
 }
 
 // checkServer validates a server being created or updated at index skip
@@ -219,6 +231,7 @@ type createServerRequest struct {
 	Name                 string `json:"name"`
 	RootConnectionString string `json:"root_connection_string"`
 	DryRun               bool   `json:"dry_run"`
+	Active               *bool  `json:"active"` // omitted: active
 }
 
 func handleAPICreateServer(configPath string) http.HandlerFunc {
@@ -249,6 +262,7 @@ func handleAPICreateServer(configPath string) http.HandlerFunc {
 			Name:                 req.Name,
 			RootConnectionString: req.RootConnectionString,
 			DryRun:               req.DryRun,
+			Active:               inactiveOnly(req.Active),
 			Databases:            []DatabaseConfig{},
 		}
 		cfg.Servers = append(cfg.Servers, newServer)
@@ -266,6 +280,7 @@ type updateServerRequest struct {
 	Name                 *string `json:"name"`
 	RootConnectionString *string `json:"root_connection_string"`
 	DryRun               *bool   `json:"dry_run"`
+	Active               *bool   `json:"active"`
 }
 
 func handleAPIUpdateServer(configPath string) http.HandlerFunc {
@@ -302,6 +317,9 @@ func handleAPIUpdateServer(configPath string) http.HandlerFunc {
 		}
 		if req.DryRun != nil {
 			cfg.Servers[si].DryRun = *req.DryRun
+		}
+		if req.Active != nil {
+			cfg.Servers[si].Active = inactiveOnly(req.Active)
 		}
 		if req.RootConnectionString != nil && *req.RootConnectionString == "" {
 			writeJSONError(w, http.StatusBadRequest, "root_connection_string can't be empty")

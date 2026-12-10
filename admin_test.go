@@ -1677,3 +1677,44 @@ func TestAddServer_Deploy(t *testing.T) {
 		t.Errorf("rejected forms changed the config: %d servers", len(cfg.Servers))
 	}
 }
+
+func TestServerActive_AddAndToggle(t *testing.T) {
+	t.Setenv("ADMIN_USER", "admin")
+	t.Setenv("ADMIN_PASSWORD", "secret")
+	path := makeTestConfig(t, testConfigJSON)
+	h := newAdminHandler(path)
+
+	// The form offers the box checked; unchecked adds an inactive server,
+	// and a request without the field adds an active one.
+	postAdminForm(t, h, "/add-server", url.Values{"name": {"Later"}, "root_connection_string": {"postgres://r:p@later/postgres"}, "active_shown": {"1"}})
+	postAdminForm(t, h, "/add-server", url.Values{"name": {"Now"}, "root_connection_string": {"postgres://r:p@now/postgres"}})
+	cfg, err := loadConfigFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Servers[1].IsActive() || !cfg.Servers[2].IsActive() || cfg.Servers[2].Active != nil {
+		t.Fatalf("active flags after add: later=%v now=%v", cfg.Servers[1].Active, cfg.Servers[2].Active)
+	}
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.SetBasicAuth("admin", "secret")
+	page := httptest.NewRecorder()
+	h.ServeHTTP(page, req)
+	if body := page.Body.String(); !strings.Contains(body, ">Inactive<") || !strings.Contains(body, ">Activate<") {
+		t.Error("page lacks the Inactive badge or Activate button")
+	}
+
+	// A stale page (server renamed meanwhile) changes nothing.
+	postAdminForm(t, h, "/set-server-active", url.Values{"server_index": {"1"}, "server": {"Renamed"}, "active": {"true"}})
+	if cfg, _ = loadConfigFile(path); cfg.Servers[1].IsActive() {
+		t.Fatal("stale toggle applied")
+	}
+	postAdminForm(t, h, "/set-server-active", url.Values{"server_index": {"1"}, "server": {"Later"}, "active": {"true"}})
+	if cfg, _ = loadConfigFile(path); !cfg.Servers[1].IsActive() || cfg.Servers[1].Active != nil {
+		t.Fatalf("activate: %v", cfg.Servers[1].Active)
+	}
+	postAdminForm(t, h, "/set-server-active", url.Values{"server_index": {"1"}, "server": {"Later"}, "active": {"false"}})
+	if cfg, _ = loadConfigFile(path); cfg.Servers[1].IsActive() {
+		t.Fatal("deactivate did not stick")
+	}
+}

@@ -126,6 +126,7 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
     .server { margin-bottom: var(--s8); }
     .server-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); }
     .server-head h3 { min-width: 0; overflow-wrap: anywhere; }
+    .server-head form.inline { margin-left: auto; }
     .attention { font-size: 0.875rem; margin: var(--s1) 0 var(--s3); color: var(--muted); }
     .attention.ok { color: var(--ok); }
     .attention.warn { color: var(--warn); font-weight: 600; }
@@ -219,12 +220,22 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
         <span class="badge">{{dbType $server.RootConnectionString}}</span>
         {{with $server.Deploy}}<span class="badge">Deployed: <span class="mono">{{.Name}}</span> ({{.Image}})</span>{{end}}
         {{if $server.DryRun}}<span class="badge warn">Dry run: SQL is logged, not executed</span>{{end}}
+        {{if not $server.IsActive}}<span class="badge warn">Inactive</span>{{end}}
+        <form method="POST" action="/set-server-active" class="inline">
+          <input type="hidden" name="server_index" value="{{$si}}">
+          <input type="hidden" name="server" value="{{$server.Name}}">
+          {{if $server.IsActive}}<input type="hidden" name="active" value="false"><button type="submit">Deactivate</button>
+          {{else}}<input type="hidden" name="active" value="true"><button type="submit" class="primary">Activate</button>{{end}}
+        </form>
       </div>
+      {{if not $server.IsActive}}
+      <p class="attention warn">Inactive: the provisioner doesn't deploy, connect to, migrate to or back up this server until it is activated.{{if $server.Deploy}} Deactivating doesn't stop a server that is already deployed.{{end}}</p>
+      {{end}}
       {{if not $server.Databases}}
       <p class="attention">No databases on this server yet.{{if $isPG}} It can still be a migration target.{{end}}</p>
       {{else}}
-      {{with $health.Items}}<p class="attention {{if $health.Warn}}warn{{end}}">{{join . " · "}}</p>
-      {{else}}<p class="attention ok">{{if eq (len $server.Databases) 1}}Database{{else}}All {{len $server.Databases}} databases{{end}} OK</p>{{end}}
+      {{if $server.IsActive}}{{with $health.Items}}<p class="attention {{if $health.Warn}}warn{{end}}">{{join . " · "}}</p>
+      {{else}}<p class="attention ok">{{if eq (len $server.Databases) 1}}Database{{else}}All {{len $server.Databases}} databases{{end}} OK</p>{{end}}{{end}}
 
       <input type="search" class="db-filter" placeholder="Filter databases" aria-label="Filter databases on {{$server.Name}}">
       <div class="db-cols"><button type="button">Database</button><button type="button">User</button><button type="button">Access</button><button type="button">Backup</button><button type="button">Migration</button><span></span></div>
@@ -474,6 +485,8 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
       <label>Host data path (blank for the default storage class) <input type="text" name="deploy_data_path" placeholder="/disks/Data8/pg18" autocomplete="off" spellcheck="false"></label>
     </details>
     <label class="check"><input type="checkbox" name="dry_run"> Dry run (log SQL, don't execute it)</label>
+    <input type="hidden" name="active_shown" value="1">
+    <label class="check"><input type="checkbox" name="active" checked> Active (uncheck to list the server without deploying or connecting to it)</label>
     <button type="submit" class="primary">Add Server</button>
   </form>
   </div>
@@ -673,6 +686,7 @@ func newAdminHandler(configPath string) http.Handler {
 	mux.HandleFunc("/update-backup", handleUpdateBackup(configPath))
 	mux.HandleFunc("/add-database", handleAddDatabase(configPath))
 	mux.HandleFunc("/add-server", handleAddServer(configPath))
+	mux.HandleFunc("/set-server-active", handleSetServerActive(configPath))
 	mux.HandleFunc("/migrate-database", handleMigrateDatabase(configPath))
 	mux.HandleFunc("GET /api/servers", handleAPIListServers(configPath))
 	mux.HandleFunc("GET /api/servers/{si}", handleAPIGetServer(configPath))
@@ -1451,6 +1465,54 @@ func handleAddDatabase(configPath string) http.HandlerFunc {
 	}
 }
 
+// handleSetServerActive turns a server on or off. An inactive server stays in
+// the config and the UI, but nothing deploys, connects to or backs it up.
+func handleSetServerActive(configPath string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
+		}
+		si, err := strconv.Atoi(r.FormValue("server_index"))
+		if err != nil {
+			http.Error(w, "Invalid server_index", http.StatusBadRequest)
+			return
+		}
+		active := r.FormValue("active") == "true"
+
+		configMu.Lock()
+		defer configMu.Unlock()
+
+		cfg, err := loadConfigFile(configPath)
+		if err != nil {
+			http.Redirect(w, r, "/?msg="+url.QueryEscape("Error: failed to read config"), http.StatusSeeOther)
+			return
+		}
+		if si < 0 || si >= len(cfg.Servers) {
+			http.Error(w, "server_index out of range", http.StatusBadRequest)
+			return
+		}
+		if name := r.FormValue("server"); name != "" && cfg.Servers[si].Name != name {
+			http.Redirect(w, r, "/?msg="+url.QueryEscape(staleRowMsg), http.StatusSeeOther)
+			return
+		}
+		cfg.Servers[si].Active = inactiveOnly(&active)
+		if err := saveConfigFile(configPath, cfg); err != nil {
+			http.Redirect(w, r, "/?msg="+url.QueryEscape(writeConfigErrMsg(err)), http.StatusSeeOther)
+			return
+		}
+		state := "deactivated"
+		if active {
+			state = "activated"
+		}
+		http.Redirect(w, r, "/?msg="+url.QueryEscape(cfg.Servers[si].Name+" "+state), http.StatusSeeOther)
+	}
+}
+
 func handleAddServer(configPath string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -1485,10 +1547,14 @@ func handleAddServer(configPath string) http.HandlerFunc {
 			}
 		}
 
+		// An unchecked box sends nothing, so the form marks that it offered
+		// one; requests without the marker add an active server.
+		active := !r.Form.Has("active_shown") || r.FormValue("active") == "on"
 		newServer := DatabaseServer{
 			Name:                 name,
 			RootConnectionString: rootConnStr,
 			DryRun:               r.FormValue("dry_run") == "on",
+			Active:               inactiveOnly(&active),
 			Deploy:               deploy,
 			Databases:            []DatabaseConfig{},
 		}

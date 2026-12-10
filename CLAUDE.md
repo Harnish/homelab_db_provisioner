@@ -88,6 +88,10 @@ When `Config.S3` is set (top-level `s3` block: `bucket`, `region`, optional `end
 
 ### Dry-run mode
 
+### Inactive servers
+
+`DatabaseServer.Active` (`*bool`, `active`; unset = active, see `IsActive`) lets a server sit in the config and UI unused. `deployPass`, `migrationPass` (as source, and a migration onto an inactive target waits), the `processConfig` provisioning loop (not counted unreachable) and `runBackups` skip it. Writers store only `false` (`inactiveOnly`). The UI toggles it via `POST /set-server-active`; the API via `active` on create/PATCH.
+
 Each `DatabaseServer` has an optional `dry_run: true` field. When set, all SQL statements are logged with `[DRY RUN]` prefix but not executed.
 
 ### Database migration (PostgreSQL only)

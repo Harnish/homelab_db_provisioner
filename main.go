@@ -59,9 +59,14 @@ type DatabaseServer struct {
 	Name                 string           `json:"name"`
 	RootConnectionString string           `json:"root_connection_string"`
 	DryRun               bool             `json:"dry_run"`
+	Active               *bool            `json:"active,omitempty"` // false: listed but not deployed, provisioned, migrated or backed up; unset means active
 	Deploy               *DeployConfig    `json:"deploy,omitempty"` // run the server in Kubernetes; root_connection_string is then filled in
 	Databases            []DatabaseConfig `json:"databases"`
 }
+
+// IsActive reports whether the provisioner should act on s. A server is active
+// unless the config says "active": false.
+func (s DatabaseServer) IsActive() bool { return s.Active == nil || *s.Active }
 
 type Config struct {
 	Servers []DatabaseServer `json:"servers"`
@@ -273,6 +278,11 @@ func processConfig(config *Config) error {
 		}
 		log.Printf("========================================")
 
+		if !server.IsActive() {
+			log.Printf("%s is inactive, skipping server", serverName)
+			continue
+		}
+
 		// Skip servers whose every database has already been migrated away —
 		// no point opening a connection (and eating the retry timeout).
 		if allDatabasesMigrated(server) {
@@ -442,7 +452,7 @@ func migrationPass(config *Config) {
 	// Migration pass — runs before normal provisioning so the backup fallback
 	// works even when the source server's root connection is dead.
 	for si, server := range config.Servers {
-		if detectDBType(server.RootConnectionString) != PostgreSQL {
+		if !server.IsActive() || detectDBType(server.RootConnectionString) != PostgreSQL {
 			continue
 		}
 		for di, dbConfig := range server.Databases {
@@ -457,6 +467,10 @@ func migrationPass(config *Config) {
 					server.Name, dbConfig.Database, dbConfig.Migrate.TargetServer, dbConfig.Migrate.Error)
 				continue
 			}
+			if target := findServer(config, dbConfig.Migrate.TargetServer); target != nil && !target.IsActive() {
+				log.Printf("migrate: %s/%s waits for %s to be activated", server.Name, dbConfig.Database, target.Name)
+				continue
+			}
 			if server.DryRun {
 				log.Printf("[DRY RUN] would migrate %s/%s to %s (confirm_drop=%v)",
 					server.Name, dbConfig.Database, dbConfig.Migrate.TargetServer, dbConfig.Migrate.ConfirmDrop)
@@ -465,6 +479,15 @@ func migrationPass(config *Config) {
 			runMigration(config, si, server, di, dbConfig, getConfigPath())
 		}
 	}
+}
+
+func findServer(config *Config, name string) *DatabaseServer {
+	for i := range config.Servers {
+		if config.Servers[i].Name == name {
+			return &config.Servers[i]
+		}
+	}
+	return nil
 }
 
 func logDryRunK8sSecret(db DatabaseConfig, serverName string) {
