@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -79,6 +80,42 @@ func persistMigrate(configPath, serverName, database string, m MigrateConfig) {
 	log.Printf("migrate: %s/%s no longer in config, result not recorded", serverName, database)
 }
 
+// migrationFollowUp tells the operator what the app needs after db moves to
+// target. Only a provisioner-managed Secret that carries connection_string is
+// repointed by the provisioner (on its next pass); anything else, including a
+// Secret holding just the password, has to be changed by hand. Either way,
+// running pods keep the old values until they restart.
+func migrationFollowUp(db DatabaseConfig, target, host string) string {
+	where := "the new server"
+	if target != "" {
+		where = target
+		if host != "" {
+			where += " (" + host + ")"
+		}
+	}
+	secret := db.K8sSecret
+	if secret == "" {
+		secret = db.MirrorSecret
+	}
+	switch {
+	case secret != "" && secretsManager != nil && db.RequiresConnectString:
+		return fmt.Sprintf("Kubernetes Secret %s gets the new connection_string, pointing at %s, on the provisioner's next pass. Restart the pods that use it so they pick it up.", secret, where)
+	case secret != "" && secretsManager != nil:
+		return fmt.Sprintf("Kubernetes Secret %s holds only the password, which doesn't change. Manual step: point the app's database host at %s, then restart its pods.", secret, where)
+	default:
+		return fmt.Sprintf("Manual step: %s doesn't use a provisioner-managed Kubernetes Secret, so nothing repoints the app. Change its connection settings to %s (same user and password) and restart it.", db.Database, where)
+	}
+}
+
+// serverHost returns host:port from a connection string, or "" if it has none.
+func serverHost(connStr string) string {
+	u, err := url.Parse(connStr)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
 // relocateMigrated moves a successfully migrated entry onto its target server,
 // so the target lists it and provisions and backs it up from now on. If the
 // target already has an entry by that name, or is gone, the completed entry
@@ -98,6 +135,7 @@ func relocateMigrated(cfg *Config, si, di int) {
 			}
 		}
 		log.Printf("migrate: moved %s from %s to %s in the config", d.Database, src.Name, t.Name)
+		d.MigratedFrom = &MigratedFrom{Server: src.Name, At: d.Migrate.CompletedAt}
 		d.Migrate = nil
 		t.Databases = append(t.Databases, d)
 		src.Databases = append(src.Databases[:di], src.Databases[di+1:]...)
@@ -216,7 +254,8 @@ func runMigration(config *Config, serverIdx int, source DatabaseServer, dbIdx in
 	}
 
 	persistMigrate(configPath, source.Name, db.Database, m)
-	log.Printf("migrate: %s/%s -> %s complete", source.Name, db.Database, target.Name)
+	log.Printf("migrate: %s/%s -> %s complete. %s", source.Name, db.Database, target.Name,
+		migrationFollowUp(db, target.Name, serverHost(target.RootConnectionString)))
 }
 
 type pgDumpError struct {

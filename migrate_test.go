@@ -249,6 +249,9 @@ func TestPersistMigrate_CompletedMovesEntryToTarget(t *testing.T) {
 	if len(tgt) != 1 || tgt[0].Database != "app" || tgt[0].User != "app" || tgt[0].Migrate != nil {
 		t.Errorf("target databases = %+v, want app without a migrate block", tgt)
 	}
+	if mf := tgt[0].MigratedFrom; mf == nil || *mf != (MigratedFrom{Server: "old-pg", At: "now"}) {
+		t.Errorf("migrated_from = %+v, want old-pg at now", mf)
+	}
 }
 
 func TestPersistMigrate_CompletedStaysWhenTargetHasEntryOrErrored(t *testing.T) {
@@ -309,5 +312,31 @@ func TestProcessConfig_InactiveServerIsSkipped(t *testing.T) {
 	cfg.Servers = cfg.Servers[:1]
 	if err := processConfig(&cfg); err != nil {
 		t.Errorf("inactive server counted as a failure: %v", err)
+	}
+}
+
+func TestMigrationFollowUp(t *testing.T) {
+	db := DatabaseConfig{Database: "app"}
+	if got := migrationFollowUp(db, "pg19", "pg19.default.svc:5432"); !strings.Contains(got, "Manual step") || !strings.Contains(got, "pg19 (pg19.default.svc:5432)") {
+		t.Errorf("no secret: %q", got)
+	}
+	// A Secret only counts when Secrets mode is on.
+	db.K8sSecret, db.RequiresConnectString = "app-credentials", true
+	if got := migrationFollowUp(db, "pg19", ""); !strings.Contains(got, "Manual step") {
+		t.Errorf("secret without Secrets mode: %q", got)
+	}
+
+	secretsManager = &k8sSecretsManager{namespace: "default"}
+	defer func() { secretsManager = nil }()
+	if got := migrationFollowUp(db, "pg19", ""); !strings.Contains(got, "Restart the pods") || strings.Contains(got, "Manual") {
+		t.Errorf("secret with connection_string: %q", got)
+	}
+	db.RequiresConnectString = false
+	if got := migrationFollowUp(db, "pg19", ""); !strings.Contains(got, "Manual step") || !strings.Contains(got, "only the password") {
+		t.Errorf("password-only secret: %q", got)
+	}
+	db.K8sSecret, db.MirrorSecret, db.RequiresConnectString = "", "app-mirror", true
+	if got := migrationFollowUp(db, "pg19", ""); !strings.Contains(got, "app-mirror") || !strings.Contains(got, "Restart the pods") {
+		t.Errorf("mirror secret: %q", got)
 	}
 }

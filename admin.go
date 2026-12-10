@@ -32,6 +32,7 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
 	"join":              strings.Join,
 	"defaultSecretName": defaultSecretName,
 	"backupOrDefault":   backupOrDefault,
+	"followUp":          migrationFollowUp,
 	"when": func(rfc3339 string) string {
 		t, err := time.Parse(time.RFC3339, rfc3339)
 		if err != nil {
@@ -259,7 +260,8 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
               {{else}}<span class="sub-line">Last {{$h.LastBackup}}</span>{{end}}
             {{end}}</span>
           <span><span class="lbl">Migration</span>
-            {{if not $db.Migrate}}<span class="muted">&mdash;<span class="vh">none</span></span>
+            {{if and (not $db.Migrate) $db.MigratedFrom}}<span class="badge warn">Moved here</span><span class="sub-line">from {{$db.MigratedFrom.Server}}, app follow-up</span>
+            {{else if not $db.Migrate}}<span class="muted">&mdash;<span class="vh">none</span></span>
             {{else if $tomb}}<span class="badge info">Migrated</span><span class="sub-line">to {{$db.Migrate.TargetServer}}</span>
             {{else if $db.Migrate.Error}}<span class="badge err">Failed</span><span class="sub-line">to {{$db.Migrate.TargetServer}}, not retried</span>
             {{else}}<span class="badge warn">Pending</span><span class="sub-line">to {{$db.Migrate.TargetServer}}</span>{{end}}</span>
@@ -272,6 +274,7 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
             <h4>Migration</h4>
             <p>This database was migrated to <strong>{{$db.Migrate.TargetServer}}</strong> on {{when $db.Migrate.CompletedAt}}. The provisioner and backups now skip this entry on {{$server.Name}}.</p>
             {{if $db.Migrate.Error}}<p class="error">{{$db.Migrate.Error}}</p>{{end}}
+            <p class="attention warn">{{followUp $db $db.Migrate.TargetServer (index $.ServerHosts $db.Migrate.TargetServer)}}</p>
             <p class="hint">Next step: remove this entry from the config, or move it under {{$db.Migrate.TargetServer}}. Clearing the record makes the provisioner manage it on {{$server.Name}} again{{if $db.Migrate.ConfirmDrop}} and recreate it there empty, since the source was dropped{{end}}.</p>
             <form method="POST" action="/migrate-database" onsubmit="return confirm('Clear the migration record for {{$db.Database}}? The provisioner will manage it on {{$server.Name}} again{{if $db.Migrate.ConfirmDrop}} and recreate it there empty, since the source was dropped{{end}}. Remove or move the entry instead if it now lives on {{$db.Migrate.TargetServer}}.')">
               <input type="hidden" name="server_index" value="{{$si}}">
@@ -381,6 +384,18 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
           {{if $isPG}}
           <section class="group">
             <h4>Migration</h4>
+            {{with $db.MigratedFrom}}
+              <p>Moved here from <strong>{{.Server}}</strong>{{if .At}} on {{when .At}}{{end}}.</p>
+              <p class="attention warn">{{followUp $db $server.Name (index $.ServerHosts $server.Name)}}</p>
+              <form method="POST" action="/migrate-database">
+                <input type="hidden" name="server_index" value="{{$si}}">
+                <input type="hidden" name="db_index" value="{{$di}}">
+                <input type="hidden" name="server" value="{{$server.Name}}">
+                <input type="hidden" name="database" value="{{$db.Database}}">
+                <input type="hidden" name="dismiss_followup" value="1">
+                <button type="submit">Done, the app uses {{$server.Name}}</button>
+              </form>
+            {{end}}
             {{if not $db.Migrate}}
               {{if gt (len $.PGServerNames) 1}}
               <p class="hint">Copy this database to another PostgreSQL server, e.g. for a major-version upgrade.</p>
@@ -400,6 +415,7 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
                   <label>Drop the source after a verified copy (optional). Type <code>{{$db.Database}}</code> to confirm; leave empty to keep it.
                     <input type="text" name="confirm_database" autocomplete="off" spellcheck="false">
                   </label>
+                  <p class="hint">After the move: {{followUp $db "" ""}}</p>
                   <button type="submit">Schedule migration</button>
                 </form>
               </details>
@@ -412,6 +428,7 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
               <p class="error">{{$db.Migrate.Error}}</p>
               {{else}}
               <p>Waiting for the provisioner to migrate this database to <strong>{{$db.Migrate.TargetServer}}</strong>{{if $db.Migrate.ConfirmDrop}}. The source will be dropped once the copy is verified{{end}}.</p>
+              <p class="hint">Stop the app first: the copy is a snapshot, so writes during or after it stay on {{$server.Name}}. Afterwards: {{followUp $db $db.Migrate.TargetServer (index $.ServerHosts $db.Migrate.TargetServer)}}</p>
               {{end}}
               <form method="POST" action="/migrate-database">
                 <input type="hidden" name="server_index" value="{{$si}}">
@@ -558,6 +575,8 @@ type adminTemplateData struct {
 	WatchMode  bool
 	// Reveal is set only on a /reveal-password response.
 	Reveal *revealedPassword
+	// ServerHosts maps server names to host:port, for migration follow-ups.
+	ServerHosts map[string]string
 	// PGServerNames lists the names of all PostgreSQL servers, offered as
 	// migration targets in the admin UI.
 	PGServerNames []string
@@ -585,11 +604,14 @@ func healthFor(configPath string, cfg *Config) []serverHealth {
 	today = time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.Local)
 	out := make([]serverHealth, len(cfg.Servers))
 	for si, s := range cfg.Servers {
-		var failed, overdue, none, pending, migrated int
+		var failed, overdue, none, pending, migrated, followUp int
 		sh := &out[si]
 		for _, db := range s.Databases {
 			h := dbHealth{Backup: "off"}
 			m := db.Migrate
+			if db.MigratedFrom != nil {
+				followUp++
+			}
 			switch {
 			case m != nil && m.Completed:
 				migrated++
@@ -624,6 +646,7 @@ func healthFor(configPath string, cfg *Config) []serverHealth {
 		note(overdue, "backup overdue", "backups overdue", true)
 		note(none, "database with no backup yet", "databases with no backup yet", true)
 		note(pending, "migration pending", "migrations pending", false)
+		note(followUp, "moved database whose app needs repointing", "moved databases whose apps need repointing", true)
 		note(migrated, "migrated entry to clean up", "migrated entries to clean up", false)
 	}
 	return out
@@ -789,7 +812,9 @@ func renderIndex(w http.ResponseWriter, configPath string, cfg *Config, msg stri
 	if secretsManager != nil {
 		tmplData.Namespace = secretsManager.namespace
 	}
+	tmplData.ServerHosts = map[string]string{}
 	for _, s := range cfg.Servers {
+		tmplData.ServerHosts[s.Name] = serverHost(s.RootConnectionString)
 		if detectDBType(s.RootConnectionString) == PostgreSQL {
 			tmplData.PGServerNames = append(tmplData.PGServerNames, s.Name)
 		}
@@ -975,7 +1000,10 @@ func handleMigrateDatabase(configPath string) http.HandlerFunc {
 			return
 		}
 
-		if targetServer == "" {
+		dismiss := r.FormValue("dismiss_followup") != ""
+		if dismiss {
+			cfg.Servers[si].Databases[di].MigratedFrom = nil
+		} else if targetServer == "" {
 			cfg.Servers[si].Databases[di].Migrate = nil
 		} else {
 			if _, err := resolveTargetServer(&cfg, targetServer, cfg.Servers[si].Name); err != nil {
@@ -1005,6 +1033,12 @@ func handleMigrateDatabase(configPath string) http.HandlerFunc {
 		}
 		if targetServer == "" {
 			msg = "Migration cleared"
+		} else {
+			target, _ := resolveTargetServer(&cfg, targetServer, cfg.Servers[si].Name)
+			msg += ". Stop the app before it runs. " + migrationFollowUp(cfg.Servers[si].Databases[di], targetServer, serverHost(target.RootConnectionString))
+		}
+		if dismiss {
+			msg = "Follow-up for " + cfg.Servers[si].Databases[di].Database + " marked done"
 		}
 		http.Redirect(w, r, "/?msg="+url.QueryEscape(msg), http.StatusSeeOther)
 	}
