@@ -1,0 +1,54 @@
+{
+  "servers": [
+    {
+      "name": "PostgreSQL 19",
+      "deploy": {
+        "name": "pg19",
+        "image": "postgres:19",
+        "storage": "10Gi"
+      },
+      "databases": [
+        {
+          "database": "app_db",
+          "user": "app_user",
+          "password": "change-me-app",
+          "extensions": ["pgcrypto"],
+          "backup": { "enabled": true, "schedule": "daily", "keep_count": 7 }
+        }
+      ]
+    },
+    {
+      "name": "MariaDB 11",
+      "active": false,
+      "deploy": {
+        "name": "mariadb11",
+        "image": "mariadb:11",
+        "storage": "5Gi"
+      },
+      "databases": [
+        {
+          "database": "wordpress_db",
+          "user": "wordpress_user",
+          "password": "change-me-wordpress",
+          "permissions": ["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "INDEX", "DROP"]
+        }
+      ]
+    },
+    {
+      "name": "MongoDB 8",
+      "active": false,
+      "deploy": {
+        "name": "mongo8",
+        "image": "mongo:8",
+        "storage": "5Gi"
+      },
+      "databases": [
+        {
+          "database": "events_db",
+          "user": "events_user",
+          "password": "change-me-events"
+        }
+      ]
+    }
+  ]
+}
