@@ -1465,7 +1465,8 @@ func handleAddDatabase(configPath string) http.HandlerFunc {
 			Permissions:           permissions,
 			RequiresConnectString: r.FormValue("requires_connect_string") == "on",
 		}
-		if err := validateDatabaseConfig(detectDBType(cfg.Servers[si].RootConnectionString), newDB); err != nil {
+		dbType, _ := serverDBType(cfg.Servers[si])
+		if err := validateDatabaseConfig(dbType, newDB); err != nil {
 			http.Redirect(w, r, "/?msg="+url.QueryEscape("Error: "+err.Error()), http.StatusSeeOther)
 			return
 		}

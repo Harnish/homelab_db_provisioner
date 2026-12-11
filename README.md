@@ -437,6 +437,16 @@ curl -s -u "$ADMIN_USER:$ADMIN_PASSWORD" -X POST http://localhost:8080/api/serve
   -d '{"name":"Prod Postgres","root_connection_string":"postgres://root:pass@host:5432/postgres"}'
 ```
 
+Or have the provisioner deploy it: send a `deploy` block (same fields as in the config, see [Deploying a Database Server](#deploying-a-database-server)) instead of `root_connection_string`. Exactly one of the two is required, and a deploy name already used by another server is rejected.
+
+```bash
+curl -s -u "$ADMIN_USER:$ADMIN_PASSWORD" -X POST http://localhost:8080/api/servers \
+  -H "Content-Type: application/json" \
+  -d '{"name":"MariaDB 11","deploy":{"name":"mariadb11","image":"mariadb:11","storage":"5Gi"}}'
+```
+
+Server responses include `type` (`postgres`, `mariadb` or `mongodb`, from the connection string or, before a deploy server has run, its image) and the `deploy` block without its `password`.
+
 **Update a server** (only send the fields you want to change):
 
 ```bash
