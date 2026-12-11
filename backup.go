@@ -81,7 +81,7 @@ func runBackups(config *Config, configPath string, t time.Time, catchUp bool) {
 	}
 
 	for _, server := range config.Servers {
-		if !server.IsActive() {
+		if !server.IsActive() || server.RootConnectionString == "" {
 			continue
 		}
 		dbType := detectDBType(server.RootConnectionString)

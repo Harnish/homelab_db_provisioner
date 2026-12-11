@@ -40,15 +40,13 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
 		}
 		return t.Local().Format("2006-01-02 15:04")
 	},
-	"dbType": func(connStr string) string {
-		switch detectDBType(connStr) {
-		case MariaDB:
-			return "mariadb"
-		case MongoDB:
-			return "mongodb"
-		default:
-			return "postgres"
+	// serverType names s's database type, from its image while a deploy
+	// server has no connection string yet; "" if it can't be told.
+	"serverType": func(s DatabaseServer) string {
+		if t, ok := serverDBType(s); ok {
+			return dbTypeName(t)
 		}
+		return ""
 	},
 }).Parse(`<!DOCTYPE html>
 <html lang="en">
@@ -214,11 +212,11 @@ var adminTemplate = template.Must(template.New("admin").Funcs(template.FuncMap{
   <h2>Servers</h2>
   {{range $si, $server := .Servers}}
     {{$health := index $.Health $si}}
-    {{$isPG := eq (dbType $server.RootConnectionString) "postgres"}}
+    {{$isPG := eq (serverType $server) "postgres"}}
     <section class="server" aria-labelledby="server-{{$si}}">
       <div class="server-head">
         <h3 id="server-{{$si}}">{{$server.Name}}</h3>
-        <span class="badge">{{dbType $server.RootConnectionString}}</span>
+        {{with serverType $server}}<span class="badge">{{.}}</span>{{end}}
         {{with $server.Deploy}}<span class="badge">Deployed: <span class="mono">{{.Name}}</span> ({{.Image}})</span>{{end}}
         {{if $server.DryRun}}<span class="badge warn">Dry run: SQL is logged, not executed</span>{{end}}
         {{if not $server.IsActive}}<span class="badge warn">Inactive</span>{{end}}
@@ -815,7 +813,7 @@ func renderIndex(w http.ResponseWriter, configPath string, cfg *Config, msg stri
 	tmplData.ServerHosts = map[string]string{}
 	for _, s := range cfg.Servers {
 		tmplData.ServerHosts[s.Name] = serverHost(s.RootConnectionString)
-		if detectDBType(s.RootConnectionString) == PostgreSQL {
+		if t, ok := serverDBType(s); ok && t == PostgreSQL {
 			tmplData.PGServerNames = append(tmplData.PGServerNames, s.Name)
 		}
 	}
@@ -1465,7 +1463,8 @@ func handleAddDatabase(configPath string) http.HandlerFunc {
 			Permissions:           permissions,
 			RequiresConnectString: r.FormValue("requires_connect_string") == "on",
 		}
-		if err := validateDatabaseConfig(detectDBType(cfg.Servers[si].RootConnectionString), newDB); err != nil {
+		dbType, _ := serverDBType(cfg.Servers[si])
+		if err := validateDatabaseConfig(dbType, newDB); err != nil {
 			http.Redirect(w, r, "/?msg="+url.QueryEscape("Error: "+err.Error()), http.StatusSeeOther)
 			return
 		}
@@ -1575,7 +1574,11 @@ func handleAddServer(configPath string) http.HandlerFunc {
 			return
 		}
 		if deploy != nil {
-			if err := checkDeploy(*deploy); err != nil {
+			err := checkDeploy(*deploy)
+			if err == nil {
+				err = checkDeployName(*deploy)
+			}
+			if err != nil {
 				http.Redirect(w, r, "/?msg="+url.QueryEscape("Error: "+err.Error()), http.StatusSeeOther)
 				return
 			}

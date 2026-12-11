@@ -104,7 +104,16 @@ type serverResponse struct {
 	RootConnectionString string             `json:"root_connection_string"`
 	DryRun               bool               `json:"dry_run"`
 	Active               bool               `json:"active"`
+	Type                 string             `json:"type,omitempty"`   // postgres, mariadb or mongodb; empty if unknown
+	Deploy               *deployResponse    `json:"deploy,omitempty"` // deploy block without its password
 	Databases            []databaseResponse `json:"databases"`
+}
+
+type deployResponse struct {
+	Name     string `json:"name"`
+	Image    string `json:"image"`
+	Storage  string `json:"storage,omitempty"`
+	DataPath string `json:"data_path,omitempty"`
 }
 
 func toServerResponse(si int, s DatabaseServer) serverResponse {
@@ -112,7 +121,7 @@ func toServerResponse(si int, s DatabaseServer) serverResponse {
 	for di, d := range s.Databases {
 		dbs[di] = toDatabaseResponse(di, d)
 	}
-	return serverResponse{
+	resp := serverResponse{
 		Index:                si,
 		Name:                 s.Name,
 		RootConnectionString: redactConnString(s.RootConnectionString),
@@ -120,6 +129,32 @@ func toServerResponse(si int, s DatabaseServer) serverResponse {
 		Active:               s.IsActive(),
 		Databases:            dbs,
 	}
+	if t, ok := serverDBType(s); ok {
+		resp.Type = dbTypeName(t)
+	}
+	if d := s.Deploy; d != nil {
+		resp.Deploy = &deployResponse{Name: d.Name, Image: d.Image, Storage: d.Storage, DataPath: d.DataPath}
+	}
+	return resp
+}
+
+// dbTypeName is the short name the API and admin UI show for t.
+func dbTypeName(t DBType) string {
+	return [...]string{PostgreSQL: "postgres", MariaDB: "mariadb", MongoDB: "mongodb"}[t]
+}
+
+// serverDBType is the server's type from its connection string, or, for a
+// deploy server that hasn't run yet, from its image.
+func serverDBType(s DatabaseServer) (DBType, bool) {
+	if s.RootConnectionString != "" {
+		return detectDBType(s.RootConnectionString), true
+	}
+	if s.Deploy != nil {
+		if spec, err := imageSpecFor(s.Deploy.Image); err == nil {
+			return detectDBType(spec.scheme + "://"), true
+		}
+	}
+	return PostgreSQL, false
 }
 
 const redactedPassword = "REDACTED"
@@ -177,7 +212,8 @@ func checkServer(cfg *Config, name, rootConnStr string, skip int) error {
 // checkDatabase validates db for server and rejects a second entry with the
 // same database name (skip is the index being updated, -1 for a new one).
 func checkDatabase(server DatabaseServer, db DatabaseConfig, skip int) error {
-	if err := validateDatabaseConfig(detectDBType(server.RootConnectionString), db); err != nil {
+	dbType, _ := serverDBType(server)
+	if err := validateDatabaseConfig(dbType, db); err != nil {
 		return err
 	}
 	for i, d := range server.Databases {
@@ -228,10 +264,11 @@ func handleAPIGetServer(configPath string) http.HandlerFunc {
 }
 
 type createServerRequest struct {
-	Name                 string `json:"name"`
-	RootConnectionString string `json:"root_connection_string"`
-	DryRun               bool   `json:"dry_run"`
-	Active               *bool  `json:"active"` // omitted: active
+	Name                 string        `json:"name"`
+	RootConnectionString string        `json:"root_connection_string"`
+	DryRun               bool          `json:"dry_run"`
+	Active               *bool         `json:"active"` // omitted: active
+	Deploy               *DeployConfig `json:"deploy"` // instead of root_connection_string: run the server in Kubernetes
 }
 
 func handleAPICreateServer(configPath string) http.HandlerFunc {
@@ -241,9 +278,19 @@ func handleAPICreateServer(configPath string) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		if req.Name == "" || req.RootConnectionString == "" {
-			writeJSONError(w, http.StatusBadRequest, "name and root_connection_string are required")
+		if req.Name == "" || (req.RootConnectionString == "") == (req.Deploy == nil) {
+			writeJSONError(w, http.StatusBadRequest, "name and either root_connection_string or deploy are required")
 			return
+		}
+		if req.Deploy != nil {
+			if err := checkDeploy(*req.Deploy); err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if err := checkDeployName(*req.Deploy); err != nil {
+				writeJSONError(w, http.StatusConflict, err.Error())
+				return
+			}
 		}
 
 		configMu.Lock()
@@ -258,11 +305,21 @@ func handleAPICreateServer(configPath string) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if req.Deploy != nil {
+			// Two entries with one deploy name would share one database server.
+			for _, s := range cfg.Servers {
+				if s.Deploy != nil && s.Deploy.Name == req.Deploy.Name {
+					writeJSONError(w, http.StatusBadRequest, "server "+s.Name+" already deploys "+req.Deploy.Name)
+					return
+				}
+			}
+		}
 		newServer := DatabaseServer{
 			Name:                 req.Name,
 			RootConnectionString: req.RootConnectionString,
 			DryRun:               req.DryRun,
 			Active:               inactiveOnly(req.Active),
+			Deploy:               req.Deploy,
 			Databases:            []DatabaseConfig{},
 		}
 		cfg.Servers = append(cfg.Servers, newServer)

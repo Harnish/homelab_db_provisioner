@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -626,5 +627,76 @@ func TestHealthz_NoAuth(t *testing.T) {
 	newAdminHandler(makeTestConfig(t, apiHardeningConfig)).ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
 	if w.Code != http.StatusOK {
 		t.Errorf("code=%d, want 200 without credentials", w.Code)
+	}
+}
+
+func TestAPICreateServer_Deploy(t *testing.T) {
+	path := makeTestConfig(t, testConfigJSON)
+	w := apiDo(t, path, "POST", "/api/servers",
+		`{"name":"MariaDB 11","active":false,"deploy":{"name":"mariadb11","image":"mariadb:11","password":"rootpw","storage":"5Gi"}}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d body=%s", w.Code, w.Body.String())
+	}
+	var resp serverResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Type != "mariadb" || resp.Active || resp.Deploy == nil || resp.Deploy.Image != "mariadb:11" {
+		t.Errorf("unexpected response: %+v", resp)
+	}
+	if strings.Contains(w.Body.String(), "rootpw") {
+		t.Error("response leaks the deploy password")
+	}
+	cfg, err := loadConfigFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := cfg.Servers[1].Deploy
+	if d == nil || d.Name != "mariadb11" || d.Password != "rootpw" || cfg.Servers[1].RootConnectionString != "" {
+		t.Errorf("deploy block not saved: %+v", cfg.Servers[1])
+	}
+
+	// A MariaDB deploy server takes MariaDB permissions before it has a connection string.
+	w = apiDo(t, path, "POST", "/api/servers/1/databases",
+		`{"database":"wp","user":"wp","password":"pw","permissions":["SELECT","INSERT"]}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("add database to deploy server: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAPICreateServer_DeployRejected(t *testing.T) {
+	cases := map[string]string{
+		"both":       `{"name":"X","root_connection_string":"postgres://u:p@h/postgres","deploy":{"name":"x","image":"postgres:19"}}`,
+		"neither":    `{"name":"X"}`,
+		"bad image":  `{"name":"X","deploy":{"name":"x","image":"redis:7"}}`,
+		"bad name":   `{"name":"X","deploy":{"name":"Not_DNS","image":"postgres:19"}}`,
+		"dup deploy": `{"name":"Y","deploy":{"name":"pg19","image":"postgres:19"}}`,
+		"any image":  `{"name":"X","deploy":{"name":"x","image":"attacker.io/evil-postgres:1"}}`,
+	}
+	for label, body := range cases {
+		path := makeTestConfig(t, `{"servers":[{"name":"PG 19","deploy":{"name":"pg19","image":"postgres:19"},"databases":[]}]}`)
+		if w := apiDo(t, path, "POST", "/api/servers", body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: expected 400, got %d %s", label, w.Code, w.Body.String())
+		}
+	}
+}
+
+// A deploy name whose leftover Deployment runs another database type is
+// refused up front (409), instead of producing a mismatched connection string.
+func TestAPICreateServer_DeployNameTaken(t *testing.T) {
+	m := &k8sSecretsManager{client: fake.NewClientset(), namespace: "db"}
+	if _, err := m.ensureDeployed(context.Background(), DeployConfig{Name: "db1", Image: "postgres:18"}); err != nil {
+		t.Fatal(err)
+	}
+	deployKube = m
+	defer func() { deployKube = nil }()
+
+	path := makeTestConfig(t, testConfigJSON)
+	w := apiDo(t, path, "POST", "/api/servers", `{"name":"M","deploy":{"name":"db1","image":"mariadb:11"}}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "is taken") {
+		t.Fatalf("expected 409 deploy name taken, got %d %s", w.Code, w.Body.String())
+	}
+	if w := apiDo(t, path, "POST", "/api/servers", `{"name":"P","deploy":{"name":"db1","image":"postgres:19"}}`); w.Code != http.StatusCreated {
+		t.Errorf("same type on a leftover deployment: expected 201, got %d %s", w.Code, w.Body.String())
 	}
 }

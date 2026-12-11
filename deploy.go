@@ -139,6 +139,9 @@ func (m *k8sSecretsManager) ensureDeployed(ctx context.Context, d DeployConfig) 
 	if err := checkDeploy(d); err != nil {
 		return "", err
 	}
+	if err := m.checkDeployReuse(ctx, d); err != nil {
+		return "", err
+	}
 	spec, _ := imageSpecFor(d.Image)
 	size, _ := resource.ParseQuantity(storageOrDefault(d.Storage))
 
@@ -262,6 +265,92 @@ func (m *k8sSecretsManager) ensureDeployed(ctx context.Context, d DeployConfig) 
 	return u.String(), nil
 }
 
+// checkDeployReuse refuses d when a Deployment named d.Name, left by a server
+// since removed from the config, runs another type of database. Existing
+// objects are never changed, so d would get a connection string (scheme,
+// port, user) that doesn't match what actually runs. A different image of
+// the same type is fine: upgrading with kubectl set image is expected.
+func (m *k8sSecretsManager) checkDeployReuse(ctx context.Context, d DeployConfig) error {
+	existing, err := m.client.AppsV1().Deployments(m.namespace).Get(ctx, d.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get deployment %s: %w", d.Name, err)
+	}
+	if existing.Labels[k8sManagedByLabel] != k8sManagedByValue {
+		return nil // ensureObject refuses it with its own message
+	}
+	want, err := imageSpecFor(d.Image)
+	if err != nil {
+		return err
+	}
+	for _, c := range existing.Spec.Template.Spec.Containers {
+		if have, err := imageSpecFor(c.Image); c.Name == "database" && (err != nil || have.scheme != want.scheme) {
+			return fmt.Errorf("deploy name %s is taken: deployment %s already runs %s, which isn't a %s server (probably left by a removed server). "+
+				"Delete its deployment, service, pvc and secret %s-root with kubectl, or choose another deploy name", d.Name, d.Name, c.Image, want.scheme, d.Name)
+		}
+	}
+	return nil
+}
+
+// checkDeployName runs checkDeployReuse when the provisioner can reach the
+// cluster, so the admin UI and API refuse a taken name up front. Outside a
+// cluster it passes; deployPass will report the problem instead.
+func checkDeployName(d DeployConfig) error {
+	kube, err := deployClient()
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return kube.checkDeployReuse(ctx, d)
+}
+
+// officialImage reports whether image is a Docker Hub official image
+// ("postgres:19", "docker.io/library/postgres:19").
+func officialImage(image string) bool {
+	repo := imageRepo(image)
+	for _, p := range []string{"docker.io/", "index.docker.io/"} {
+		repo = strings.TrimPrefix(repo, p)
+	}
+	repo = strings.TrimPrefix(repo, "library/")
+	return !strings.Contains(repo, "/")
+}
+
+// imageRepo strips the tag and digest from an image reference. A ':' before
+// the last '/' is a registry port, not a tag.
+func imageRepo(image string) string {
+	ref, _, _ := strings.Cut(image, "@")
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		ref = ref[:i]
+	}
+	return ref
+}
+
+// checkDeployImage limits deploys to Docker Hub official images plus the
+// repositories listed in DEPLOY_ALLOWED_IMAGES (comma-separated; an entry
+// matches that repository or, ending in "/", everything under it). A deploy
+// runs the image with a root password in the provisioner's namespace, so
+// anyone who can edit the config or reach the admin API must not be able to
+// pick an arbitrary image.
+func checkDeployImage(image string) error {
+	if officialImage(image) {
+		return nil
+	}
+	repo := imageRepo(image)
+	for _, p := range strings.Split(os.Getenv("DEPLOY_ALLOWED_IMAGES"), ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if repo == p || (strings.HasSuffix(p, "/") && strings.HasPrefix(repo, p)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("image %q isn't a Docker Hub official image; add its repository to DEPLOY_ALLOWED_IMAGES to allow it", image)
+}
+
 func storageOrDefault(s string) string {
 	if s == "" {
 		return "5Gi"
@@ -276,6 +365,9 @@ func checkDeploy(d DeployConfig) error {
 		return fmt.Errorf("invalid deploy name %q: %s", d.Name, strings.Join(errs, "; "))
 	}
 	if _, err := imageSpecFor(d.Image); err != nil {
+		return err
+	}
+	if err := checkDeployImage(d.Image); err != nil {
 		return err
 	}
 	if _, err := resource.ParseQuantity(storageOrDefault(d.Storage)); err != nil {

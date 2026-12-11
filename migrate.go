@@ -34,7 +34,7 @@ func resolveTargetServer(config *Config, targetName, sourceName string) (Databas
 		if s.Name != targetName {
 			continue
 		}
-		if detectDBType(s.RootConnectionString) != PostgreSQL {
+		if t, ok := serverDBType(s); !ok || t != PostgreSQL {
 			return DatabaseServer{}, fmt.Errorf("target server %q is not PostgreSQL", targetName)
 		}
 		return s, nil

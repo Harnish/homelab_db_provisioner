@@ -340,3 +340,29 @@ func TestMigrationFollowUp(t *testing.T) {
 		t.Errorf("mirror secret: %q", got)
 	}
 }
+
+// A deploy server without a connection string yet is typed by its image: a
+// MariaDB one isn't a Postgres migration target, and a Postgres one makes the
+// migration wait until it is deployed rather than fail.
+func TestMigration_UndeployedTarget(t *testing.T) {
+	cfg := Config{Servers: []DatabaseServer{
+		{Name: "src", RootConnectionString: "postgres://r:p@127.0.0.1:1/postgres", Databases: []DatabaseConfig{{
+			Database: "app", User: "app", Password: "pw", Migrate: &MigrateConfig{TargetServer: "pg-new"},
+		}}},
+		{Name: "pg-new", Deploy: &DeployConfig{Name: "pgnew", Image: "postgres:19"}},
+		{Name: "maria-new", Deploy: &DeployConfig{Name: "marianew", Image: "mariadb:11"}},
+	}}
+	if _, err := resolveTargetServer(&cfg, "maria-new", "src"); err == nil || !strings.Contains(err.Error(), "not PostgreSQL") {
+		t.Errorf("undeployed MariaDB target: err=%v, want not PostgreSQL", err)
+	}
+	if _, err := resolveTargetServer(&cfg, "pg-new", "src"); err != nil {
+		t.Errorf("undeployed Postgres target: %v", err)
+	}
+
+	path := writeTempConfig(t, cfg)
+	t.Setenv("CONFIG_PATH", path)
+	migrationPass(&cfg)
+	if m := readConfig(t, path).Servers[0].Databases[0].Migrate; m == nil || m.Error != "" || m.Completed {
+		t.Errorf("migration onto an undeployed server should wait, got %+v", m)
+	}
+}
