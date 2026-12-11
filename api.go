@@ -130,12 +130,17 @@ func toServerResponse(si int, s DatabaseServer) serverResponse {
 		Databases:            dbs,
 	}
 	if t, ok := serverDBType(s); ok {
-		resp.Type = [...]string{PostgreSQL: "postgres", MariaDB: "mariadb", MongoDB: "mongodb"}[t]
+		resp.Type = dbTypeName(t)
 	}
 	if d := s.Deploy; d != nil {
 		resp.Deploy = &deployResponse{Name: d.Name, Image: d.Image, Storage: d.Storage, DataPath: d.DataPath}
 	}
 	return resp
+}
+
+// dbTypeName is the short name the API and admin UI show for t.
+func dbTypeName(t DBType) string {
+	return [...]string{PostgreSQL: "postgres", MariaDB: "mariadb", MongoDB: "mongodb"}[t]
 }
 
 // serverDBType is the server's type from its connection string, or, for a
@@ -280,6 +285,10 @@ func handleAPICreateServer(configPath string) http.HandlerFunc {
 		if req.Deploy != nil {
 			if err := checkDeploy(*req.Deploy); err != nil {
 				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if err := checkDeployName(*req.Deploy); err != nil {
+				writeJSONError(w, http.StatusConflict, err.Error())
 				return
 			}
 		}

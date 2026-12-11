@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -670,11 +671,32 @@ func TestAPICreateServer_DeployRejected(t *testing.T) {
 		"bad image":  `{"name":"X","deploy":{"name":"x","image":"redis:7"}}`,
 		"bad name":   `{"name":"X","deploy":{"name":"Not_DNS","image":"postgres:19"}}`,
 		"dup deploy": `{"name":"Y","deploy":{"name":"pg19","image":"postgres:19"}}`,
+		"any image":  `{"name":"X","deploy":{"name":"x","image":"attacker.io/evil-postgres:1"}}`,
 	}
 	for label, body := range cases {
 		path := makeTestConfig(t, `{"servers":[{"name":"PG 19","deploy":{"name":"pg19","image":"postgres:19"},"databases":[]}]}`)
 		if w := apiDo(t, path, "POST", "/api/servers", body); w.Code != http.StatusBadRequest {
 			t.Errorf("%s: expected 400, got %d %s", label, w.Code, w.Body.String())
 		}
+	}
+}
+
+// A deploy name whose leftover Deployment runs another database type is
+// refused up front (409), instead of producing a mismatched connection string.
+func TestAPICreateServer_DeployNameTaken(t *testing.T) {
+	m := &k8sSecretsManager{client: fake.NewClientset(), namespace: "db"}
+	if _, err := m.ensureDeployed(context.Background(), DeployConfig{Name: "db1", Image: "postgres:18"}); err != nil {
+		t.Fatal(err)
+	}
+	deployKube = m
+	defer func() { deployKube = nil }()
+
+	path := makeTestConfig(t, testConfigJSON)
+	w := apiDo(t, path, "POST", "/api/servers", `{"name":"M","deploy":{"name":"db1","image":"mariadb:11"}}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "is taken") {
+		t.Fatalf("expected 409 deploy name taken, got %d %s", w.Code, w.Body.String())
+	}
+	if w := apiDo(t, path, "POST", "/api/servers", `{"name":"P","deploy":{"name":"db1","image":"postgres:19"}}`); w.Code != http.StatusCreated {
+		t.Errorf("same type on a leftover deployment: expected 201, got %d %s", w.Code, w.Body.String())
 	}
 }

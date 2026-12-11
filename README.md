@@ -661,7 +661,9 @@ and provisions `databases` on it as usual. Backups, migrations and the admin
 UI use that connection string. Until the pod is ready the server counts as
 unreachable, so watch mode retries a minute later.
 
-- The database type comes from the image name: `postgres`/`postgis`, `mariadb`/`mysql`, or `mongo`.
+- The database type comes from the image name: `postgres`/`postgis`, `mariadb`/`mysql`, or `mongo`. Until the server has a connection string, the admin UI, the API and migrations use that type too, and a migration onto it waits until it is deployed.
+- Only Docker Hub official images are deployed by default (`postgres:19`, `docker.io/library/mariadb:11`, ...), because a deploy runs the image with the root password in the provisioner's namespace. Allow others with `DEPLOY_ALLOWED_IMAGES`, e.g. `postgis/postgis,registry.example.com/db/` (an entry ending in `/` allows everything under it).
+- A deploy name can be reused after its server is removed from the config, as long as the new image is the same type of database: the leftover objects are picked up as they are. If they run another type, the deploy is refused until you delete them (`kubectl delete deployment,service,pvc <name>` and `secret <name>-root`) or pick another name.
 - The default admin user is used: `postgres` for PostgreSQL, `root` for MariaDB/MySQL and MongoDB.
 - Existing objects are never changed. Changing `image`, `password` or `storage` later has no effect; edit or delete the objects with `kubectl`. The images only read the password when they first set up the volume, so the Secret's password wins over a changed `deploy.password`.
 - An object with that name that the provisioner didn't create (no `app.kubernetes.io/managed-by: homelab-db-provisioner` label) is an error, not taken over.
@@ -775,6 +777,7 @@ Add a PersistentVolumeClaim and mount it at the same path as the config director
 | `ADMIN_USER` | — | Basic Auth username for admin UI (required when `ADMIN_SITE=true`) |
 | `ADMIN_PASSWORD` | — | Basic Auth password for admin UI (required when `ADMIN_SITE=true`) |
 | `ADMIN_PORT` | `8080` | Port for the admin web UI |
+| `DEPLOY_ALLOWED_IMAGES` | — | Comma-separated image repositories a deploy may use besides Docker Hub official images (e.g. `postgis/postgis,registry.example.com/db/`; a trailing `/` allows everything under it). |
 | `DEPLOY_DATA_ROOT` | — | Directory every deploy `data_path` must be under (e.g. `/disks`). Unset = `data_path` is refused. See [Deploying a Database Server](#deploying-a-database-server). |
 | `USE_KUBERNETES_SECRETS` | `false` | `true` to generate per-database passwords into Kubernetes Secrets instead of using `config.json` passwords. Requires running inside a Kubernetes pod. See [Kubernetes Secrets Mode](#kubernetes-secrets-mode). |
 

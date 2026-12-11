@@ -99,3 +99,48 @@ func TestEnsureDeployed(t *testing.T) {
 		t.Error("want error for unknown image")
 	}
 }
+
+func TestCheckDeployImage(t *testing.T) {
+	for image, ok := range map[string]bool{
+		"postgres:19":                           true,
+		"docker.io/library/postgres:19":         true,
+		"index.docker.io/library/mongo:8":       true,
+		"mariadb@sha256:abc":                    true,
+		"postgis/postgis:17-3.5":                false,
+		"attacker.io/evil-postgres:1":           false,
+		"docker.io/evil/postgres:1":             false,
+		"registry.example.com:5000/postgres:19": false,
+	} {
+		if err := checkDeployImage(image); (err == nil) != ok {
+			t.Errorf("%s: err=%v, want allowed=%v", image, err, ok)
+		}
+	}
+	t.Setenv("DEPLOY_ALLOWED_IMAGES", "postgis/postgis, registry.example.com:5000/")
+	for image, ok := range map[string]bool{
+		"postgis/postgis:17-3.5":                true,
+		"postgis/postgis-evil:1":                false,
+		"registry.example.com:5000/postgres:19": true,
+		"registry.example.com/postgres:19":      false,
+	} {
+		if err := checkDeployImage(image); (err == nil) != ok {
+			t.Errorf("with allowlist, %s: err=%v, want allowed=%v", image, err, ok)
+		}
+	}
+}
+
+// Reusing a deploy name left by a removed server: same database type keeps
+// working, another type is refused instead of getting a wrong connection string.
+func TestEnsureDeployed_ReusedNameOtherType(t *testing.T) {
+	ctx := context.Background()
+	m := &k8sSecretsManager{client: fake.NewClientset(), namespace: "db"}
+	if _, err := m.ensureDeployed(ctx, DeployConfig{Name: "db1", Image: "postgres:18"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ensureDeployed(ctx, DeployConfig{Name: "db1", Image: "mariadb:11"}); err == nil || !strings.Contains(err.Error(), "is taken") {
+		t.Errorf("other type on a leftover deployment: err=%v, want deploy name taken", err)
+	}
+	conn, err := m.ensureDeployed(ctx, DeployConfig{Name: "db1", Image: "postgres:19"})
+	if err != nil || !strings.HasPrefix(conn, "postgres://") {
+		t.Errorf("same type: conn=%q err=%v", conn, err)
+	}
+}

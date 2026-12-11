@@ -1747,3 +1747,25 @@ func TestMigratedFrom_ShownAndDismissed(t *testing.T) {
 		t.Errorf("after dismiss: migrated_from=%+v migrate=%+v", d.MigratedFrom, d.Migrate)
 	}
 }
+
+// Before it has a connection string, a deploy server shows its image's type
+// and only PostgreSQL ones are offered as migration targets.
+func TestAdminPage_UndeployedServerType(t *testing.T) {
+	t.Setenv("ADMIN_USER", "admin")
+	t.Setenv("ADMIN_PASSWORD", "secret")
+	path := makeTestConfig(t, `{"servers":[
+	  {"name":"PG","root_connection_string":"postgres://r:p@h/postgres","databases":[{"database":"app","user":"app","password":"pw"}]},
+	  {"name":"Mongo New","deploy":{"name":"mongo8","image":"mongo:8"},"databases":[]},
+	  {"name":"PG New","deploy":{"name":"pgnew","image":"postgres:19"},"databases":[]}]}`)
+	req := httptest.NewRequest("GET", "/", nil)
+	req.SetBasicAuth("admin", "secret")
+	page := httptest.NewRecorder()
+	newAdminHandler(path).ServeHTTP(page, req)
+	body := page.Body.String()
+	if !strings.Contains(body, `<span class="badge">mongodb</span>`) {
+		t.Error("undeployed mongo server isn't labelled mongodb")
+	}
+	if strings.Contains(body, `<option value="Mongo New">`) || !strings.Contains(body, `<option value="PG New">`) {
+		t.Error("migration targets should list PG New and not Mongo New")
+	}
+}

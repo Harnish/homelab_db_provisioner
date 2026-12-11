@@ -460,7 +460,7 @@ func migrationPass(config *Config) {
 	// Migration pass — runs before normal provisioning so the backup fallback
 	// works even when the source server's root connection is dead.
 	for si, server := range config.Servers {
-		if !server.IsActive() || detectDBType(server.RootConnectionString) != PostgreSQL {
+		if t, ok := serverDBType(server); !server.IsActive() || !ok || t != PostgreSQL {
 			continue
 		}
 		for di, dbConfig := range server.Databases {
@@ -477,6 +477,9 @@ func migrationPass(config *Config) {
 			}
 			if target := findServer(config, dbConfig.Migrate.TargetServer); target != nil && !target.IsActive() {
 				log.Printf("migrate: %s/%s waits for %s to be activated", server.Name, dbConfig.Database, target.Name)
+				continue
+			} else if target != nil && target.RootConnectionString == "" {
+				log.Printf("migrate: %s/%s waits for %s to be deployed", server.Name, dbConfig.Database, target.Name)
 				continue
 			}
 			if server.DryRun {
