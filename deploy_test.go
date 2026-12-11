@@ -99,3 +99,36 @@ func TestEnsureDeployed(t *testing.T) {
 		t.Error("want error for unknown image")
 	}
 }
+
+// config-deploy.json is the documented starting point for deploying servers;
+// keep it loadable and every deploy block valid.
+func TestConfigDeployExample(t *testing.T) {
+	t.Setenv("CONFIG_PATH", "config-deploy.json")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]DBType{"postgres:19": PostgreSQL, "mariadb:11": MariaDB, "mongo:8": MongoDB}
+	for _, s := range cfg.Servers {
+		if s.Deploy == nil || s.RootConnectionString != "" {
+			t.Errorf("%s: want a deploy block and no connection string", s.Name)
+			continue
+		}
+		if err := checkDeploy(*s.Deploy); err != nil {
+			t.Errorf("%s: %v", s.Name, err)
+		}
+		spec, err := imageSpecFor(s.Deploy.Image)
+		dbType := detectDBType(spec.scheme + "://")
+		if err != nil || dbType != want[s.Deploy.Image] {
+			t.Errorf("%s: image %s maps to %q, %v", s.Name, s.Deploy.Image, spec.scheme, err)
+		}
+		for _, db := range s.Databases {
+			if err := validateDatabaseConfig(dbType, db); err != nil {
+				t.Errorf("%s/%s: %v", s.Name, db.Database, err)
+			}
+		}
+	}
+	if len(cfg.Servers) != 3 || !cfg.Servers[0].IsActive() || cfg.Servers[1].IsActive() || cfg.Servers[2].IsActive() {
+		t.Error("want postgres active, mariadb and mongo listed but inactive")
+	}
+}
