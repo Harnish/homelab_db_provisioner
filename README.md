@@ -646,6 +646,13 @@ provisioner runs the database server for you in its own namespace:
 }
 ```
 
+[`config-deploy.json`](config-deploy.json) is a complete example with one
+server per supported type: `postgres:19` (active), and `mariadb:11` and
+`mongo:8` listed with `"active": false` so they are shown in the admin UI but
+not deployed until you activate them. Use the Debian-based images
+(`postgres:19`, not `postgres:19-alpine`): a data directory set up by one
+can't be opened by the other, because their collation libraries differ.
+
 On each pass, if any of these are missing it creates them, all named `pg18`
 except the Secret:
 
