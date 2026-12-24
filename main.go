@@ -30,6 +30,7 @@ type BackupConfig struct {
 type MigrateConfig struct {
 	TargetServer string `json:"target_server"`          // Name of a DatabaseServer already present in config.Servers
 	ConfirmDrop  bool   `json:"confirm_drop,omitempty"` // drop the database on the source server after a verified restore
+	LiveOnly     bool   `json:"live_only,omitempty"`    // fail if the source is unreachable instead of restoring the newest backup
 	Completed    bool   `json:"completed,omitempty"`    // set true by the provisioner on success
 	CompletedAt  string `json:"completed_at,omitempty"` // RFC3339 timestamp, set on success
 	Error        string `json:"error,omitempty"`        // last failure message; cleared on success

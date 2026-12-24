@@ -700,3 +700,49 @@ func TestAPICreateServer_DeployNameTaken(t *testing.T) {
 		t.Errorf("same type on a leftover deployment: expected 201, got %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestAPIMigrateDatabase(t *testing.T) {
+	t.Setenv("ADMIN_USER", "admin")
+	t.Setenv("ADMIN_PASSWORD", "secret")
+	path := makeTestConfig(t, `{"servers":[
+		{"name":"old","root_connection_string":"postgres://r:p@old/postgres","databases":[{"database":"app","user":"app","password":"hunter2"}]},
+		{"name":"new","root_connection_string":"postgres://r:p@new/postgres","databases":[]},
+		{"name":"off","active":false,"root_connection_string":"postgres://r:p@off/postgres","databases":[]}]}`)
+	h := newAdminHandler(path)
+	for _, pass := range []string{"", "wrong"} {
+		req := httptest.NewRequest("POST", "/api/servers/0/databases/0/migrate", strings.NewReader(`{"database":"app","target_server":"new"}`))
+		if pass != "" {
+			req.SetBasicAuth("admin", pass)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized || readConfig(t, path).Servers[0].Databases[0].Migrate != nil {
+			t.Fatalf("password %q: got %d, want 401 and nothing scheduled", pass, w.Code)
+		}
+	}
+	for _, c := range []struct {
+		body      string
+		want      int
+		scheduled bool
+	}{
+		{`{"database":"other","target_server":"new"}`, http.StatusConflict, false},
+		{`{"database":"app","target_server":"nope"}`, http.StatusBadRequest, false},
+		{`{"database":"app","target_server":"old"}`, http.StatusBadRequest, false},
+		{`{"database":"app","target_server":"off"}`, http.StatusConflict, false},
+		{`{"database":"app","target_server":"new","check":true}`, http.StatusOK, false},
+		{`{"database":"app","target_server":"new"}`, http.StatusOK, true},
+		{`{"database":"app","target_server":"new"}`, http.StatusConflict, true}, // already pending
+	} {
+		req := httptest.NewRequest("POST", "/api/servers/0/databases/0/migrate", strings.NewReader(c.body))
+		req.SetBasicAuth("admin", "secret")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != c.want || strings.Contains(w.Body.String(), "hunter2") {
+			t.Errorf("%s: got %d %s, want %d", c.body, w.Code, w.Body.String(), c.want)
+		}
+		m := readConfig(t, path).Servers[0].Databases[0].Migrate
+		if (m != nil) != c.scheduled || (m != nil && (!m.LiveOnly || m.ConfirmDrop || m.TargetServer != "new")) {
+			t.Errorf("%s: migrate = %+v", c.body, m)
+		}
+	}
+}

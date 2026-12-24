@@ -414,6 +414,7 @@ Every admin action is also available as a JSON API under `/api/servers`, using t
 | `POST` | `/api/servers/{si}/databases` | Create a database |
 | `PATCH` | `/api/servers/{si}/databases/{di}` | Update a database |
 | `DELETE` | `/api/servers/{si}/databases/{di}` | Delete a database entry |
+| `POST` | `/api/servers/{si}/databases/{di}/migrate` | Copy a PostgreSQL database to another server |
 
 `{si}` and `{di}` are array indices (0-based), the same ones used by the web UI's `server_index`/`db_index` form fields. They are not stable IDs — deleting an earlier entry shifts the indices after it. Responses never include the `password` field, matching the web UI (which also never displays a stored password), and the password inside `root_connection_string` is replaced with `REDACTED`. When updating a server, send the real connection string; one containing the placeholder is rejected.
 
@@ -488,6 +489,16 @@ curl -s -u "$ADMIN_USER:$ADMIN_PASSWORD" -X PATCH http://localhost:8080/api/serv
 ```bash
 curl -s -u "$ADMIN_USER:$ADMIN_PASSWORD" -X DELETE http://localhost:8080/api/servers/0/databases/0
 ```
+
+**Migrate a database** (stop the app first; the source is always kept):
+
+```bash
+curl -s -u "$ADMIN_USER:$ADMIN_PASSWORD" -X POST http://localhost:8080/api/servers/0/databases/0/migrate \
+  -H "Content-Type: application/json" \
+  -d '{"database":"myapp","target_server":"PostgreSQL 19"}'   # add "check":true to only validate
+```
+
+It runs in the background. Poll `GET /api/servers`: on success the entry moves to the target server (with `migrated_from`), on failure it stays and gets `migrate.error`. Unlike the admin UI's migration, this one fails if the source is unreachable rather than restoring the newest backup.
 
 ## Kubernetes Secrets Mode
 

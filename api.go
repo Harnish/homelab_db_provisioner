@@ -84,6 +84,9 @@ type databaseResponse struct {
 	Extensions  []string      `json:"extensions,omitempty"`
 	Backup      *BackupConfig `json:"backup,omitempty"`
 	K8sSecret   string        `json:"k8s_secret,omitempty"`
+
+	Migrate      *MigrateConfig `json:"migrate,omitempty"`
+	MigratedFrom *MigratedFrom  `json:"migrated_from,omitempty"`
 }
 
 func toDatabaseResponse(di int, d DatabaseConfig) databaseResponse {
@@ -95,6 +98,9 @@ func toDatabaseResponse(di int, d DatabaseConfig) databaseResponse {
 		Extensions:  d.Extensions,
 		Backup:      d.Backup,
 		K8sSecret:   d.K8sSecret,
+
+		Migrate:      d.Migrate,
+		MigratedFrom: d.MigratedFrom,
 	}
 }
 
@@ -639,6 +645,83 @@ func handleAPIUpdateDatabase(configPath string) http.HandlerFunc {
 		if err := saveConfigFile(configPath, cfg); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "failed to write config: "+err.Error())
 			return
+		}
+		writeJSON(w, http.StatusOK, toDatabaseResponse(di, *db))
+	}
+}
+
+type migrateDatabaseRequest struct {
+	Database     string `json:"database"` // must match the entry, since indices shift
+	TargetServer string `json:"target_server"`
+	Check        bool   `json:"check"` // validate only, schedule nothing
+}
+
+// handleAPIMigrateDatabase schedules a copy to another PostgreSQL server for a
+// client that stops and restarts the app around it (myk move-db). The source is
+// always kept, and a stale backup is never used in place of the live source.
+// Poll GET /api/servers: the entry moves to the target on success, or gets
+// migrate.error on failure.
+func handleAPIMigrateDatabase(configPath string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		si, err1 := strconv.Atoi(r.PathValue("si"))
+		di, err2 := strconv.Atoi(r.PathValue("di"))
+		if err1 != nil || err2 != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid server or database index")
+			return
+		}
+		var req migrateDatabaseRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+
+		configMu.Lock()
+		defer configMu.Unlock()
+
+		cfg, err := loadConfigFile(configPath)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to read config: "+err.Error())
+			return
+		}
+		if si < 0 || si >= len(cfg.Servers) || di < 0 || di >= len(cfg.Servers[si].Databases) {
+			writeJSONError(w, http.StatusNotFound, "database not found")
+			return
+		}
+		src, db := cfg.Servers[si], &cfg.Servers[si].Databases[di]
+		if db.Database != req.Database {
+			writeJSONError(w, http.StatusConflict, fmt.Sprintf("entry %d on %s is %q, not %q", di, src.Name, db.Database, req.Database))
+			return
+		}
+		if t, ok := serverDBType(src); !ok || t != PostgreSQL {
+			writeJSONError(w, http.StatusBadRequest, "only PostgreSQL databases can be migrated")
+			return
+		}
+		target, err := resolveTargetServer(cfg, req.TargetServer, src.Name)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		// The pass skips these, so the migration would stay pending forever.
+		if !src.IsActive() || src.DryRun || !target.IsActive() || target.RootConnectionString == "" {
+			writeJSONError(w, http.StatusConflict, "source and target must be active, deployed and not dry-run")
+			return
+		}
+		for _, d := range target.Databases {
+			if d.Database == db.Database {
+				writeJSONError(w, http.StatusConflict, fmt.Sprintf("%s already lists %q", target.Name, d.Database))
+				return
+			}
+		}
+		if db.Migrate != nil && db.Migrate.Error == "" {
+			writeJSONError(w, http.StatusConflict, "a migration is already pending or completed for this entry")
+			return
+		}
+		if !req.Check {
+			db.Migrate = &MigrateConfig{TargetServer: target.Name, LiveOnly: true}
+			if err := saveConfigFile(configPath, cfg); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to write config: "+err.Error())
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, toDatabaseResponse(di, *db))
 	}

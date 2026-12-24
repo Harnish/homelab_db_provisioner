@@ -207,7 +207,7 @@ func runMigration(config *Config, serverIdx int, source DatabaseServer, dbIdx in
 	fromBackup := false
 	if dumpErr := migratePostgreSQLData(source.RootConnectionString, target.RootConnectionString, db.Database); dumpErr != nil {
 		var de *pgDumpError
-		if errors.As(dumpErr, &de) && isConnectionError(de.stderr) {
+		if !m.LiveOnly && errors.As(dumpErr, &de) && isConnectionError(de.stderr) {
 			log.Printf("migrate: %s/%s: source unreachable, falling back to newest backup", source.Name, db.Database)
 			backupFile := findNewestBackup(config, configPath, source.Name, db.Database, PostgreSQL)
 			if backupFile == "" {
@@ -237,6 +237,12 @@ func runMigration(config *Config, serverIdx int, source DatabaseServer, dbIdx in
 			fail("verification failed: %v", err)
 			return
 		}
+	}
+
+	// A dump carries no planner statistics; without them the first queries on
+	// the new server can be very slow. Autovacuum would catch up eventually.
+	if err := analyzePostgreSQL(target.RootConnectionString, db.Database); err != nil {
+		log.Printf("migrate: %s/%s: ANALYZE failed (non-fatal): %v", source.Name, db.Database, err)
 	}
 
 	// Success.
@@ -328,6 +334,20 @@ func firstPSQLError(stderr string) (first string, count int) {
 		}
 	}
 	return first, count
+}
+
+func analyzePostgreSQL(rootConnStr, database string) error {
+	connStr, err := connStrWithDB(rootConnStr, database)
+	if err != nil {
+		return err
+	}
+	conn, err := sql.Open("postgres", connStr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.ExecContext(context.Background(), "ANALYZE")
+	return err
 }
 
 func dropPostgreSQLDatabase(rootConnStr, database string) error {

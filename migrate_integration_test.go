@@ -230,6 +230,26 @@ func TestMigration_FailureRemovesIncompleteTarget(t *testing.T) {
 	}
 }
 
+// LiveOnly must never replace an unreachable source with an old backup.
+func TestMigration_LiveOnlySkipsBackup(t *testing.T) {
+	tgtConn := os.Getenv("MIGRATE_TARGET_CONN")
+	if tgtConn == "" {
+		t.Skip("MIGRATE_TARGET_CONN not set")
+	}
+	cfg := Config{Servers: []DatabaseServer{
+		{Name: "dead-src", RootConnectionString: "postgres://postgres:x@127.0.0.1:1/postgres?sslmode=disable&connect_timeout=2",
+			Databases: []DatabaseConfig{{Database: "miglive", User: "miglive", Password: "pw",
+				Migrate: &MigrateConfig{TargetServer: "tgt", LiveOnly: true}}}},
+		{Name: "tgt", RootConnectionString: tgtConn},
+	}}
+	path := writeTempConfig(t, cfg)
+	runMigration(&cfg, 0, cfg.Servers[0], 0, cfg.Servers[0].Databases[0], path)
+	got := readConfig(t, path).Servers[0].Databases[0].Migrate
+	if got == nil || got.Completed || !strings.Contains(got.Error, "pg_dump") || strings.Contains(got.Error, "backup") {
+		t.Fatalf("want the pg_dump error, got %+v", got)
+	}
+}
+
 // pgCommand must run the client matching each server's major version, or
 // pg_dump aborts on a newer server. Needs the versioned client directories
 // (as in the Docker image), e.g. /usr/libexec/postgresql18.

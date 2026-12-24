@@ -719,6 +719,7 @@ func newAdminHandler(configPath string) http.Handler {
 	mux.HandleFunc("POST /api/servers/{si}/databases", handleAPICreateDatabase(configPath))
 	mux.HandleFunc("PATCH /api/servers/{si}/databases/{di}", handleAPIUpdateDatabase(configPath))
 	mux.HandleFunc("DELETE /api/servers/{si}/databases/{di}", handleAPIDeleteDatabase(configPath))
+	mux.HandleFunc("POST /api/servers/{si}/databases/{di}/migrate", handleAPIMigrateDatabase(configPath))
 
 	// Browsers replay cached Basic Auth credentials on cross-site form posts,
 	// so reject cross-origin writes (CSRF). Non-browser API clients send no
