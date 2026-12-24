@@ -102,7 +102,7 @@ A `migrate` block on a database entry (`target_server`, optional `confirm_drop`)
 
 1. Resolves `target_server` (must exist in `config.Servers` and be PostgreSQL; must differ from source).
 2. Refuses if the target database already exists; otherwise `provisionPostgreSQL` creates the role/database/extensions/permissions on the target.
-3. Streams `pg_dump` (source) → `psql` (target). If `pg_dump` cannot reach the source, falls back to `findNewestBackup` + `restorePostgreSQL`.
+3. Streams `pg_dump` (source) → `psql` (target). If `pg_dump` cannot reach the source, falls back to `findNewestBackup` + `restorePostgreSQL`. Any `psql` error (it exits 0 after failed statements, so stderr is scanned for `ERROR:`) fails the migration and removes the copy; the backup fallback only logs restore errors.
 4. Verifies by comparing per-base-table row counts source vs target (`verifyMigration`). The backup-fallback path only checks the target is non-empty (`verifyTargetNonEmpty`).
 5. On success sets `migrate.completed` + `completed_at`. If `confirm_drop`, runs `DROP DATABASE ... WITH (FORCE)` on the source (the role is left intact).
 

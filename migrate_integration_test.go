@@ -106,6 +106,85 @@ func TestMigration_EndToEnd(t *testing.T) {
 	}
 }
 
+// psql exits 0 after failed statements, and row counts can still match, so a
+// restore error has to fail the migration: the source must survive even with
+// ConfirmDrop, and the incomplete copy must go.
+func TestMigration_RestoreErrorFails(t *testing.T) {
+	srcConn := os.Getenv("MIGRATE_SOURCE_CONN")
+	tgtConn := os.Getenv("MIGRATE_TARGET_CONN")
+	if srcConn == "" || tgtConn == "" {
+		t.Skip("MIGRATE_SOURCE_CONN / MIGRATE_TARGET_CONN not set")
+	}
+	sdb, err := sql.Open("postgres", srcConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdb.Close()
+	tdb, err := sql.Open("postgres", tgtConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tdb.Close()
+	cleanup := func() {
+		for _, db := range []*sql.DB{sdb, tdb} {
+			db.Exec(`DROP DATABASE IF EXISTS migerr WITH (FORCE)`)
+			db.Exec(`DROP ROLE IF EXISTS migerr`)
+		}
+		sdb.Exec(`DROP ROLE IF EXISTS migerr_reader`)
+	}
+	cleanup()
+	defer cleanup()
+	for _, q := range []string{
+		`CREATE ROLE migerr LOGIN PASSWORD 'pw'`,
+		`CREATE ROLE migerr_reader`, // not on the target, so the GRANT fails there
+		`CREATE DATABASE migerr OWNER migerr`,
+	} {
+		if _, err := sdb.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedConn, err := connStrWithDB(srcConn, "migerr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := sql.Open("postgres", seedConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = seed.Exec(`CREATE TABLE widgets (id int); INSERT INTO widgets VALUES (1); GRANT SELECT ON widgets TO migerr_reader`)
+	seed.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Config{Servers: []DatabaseServer{
+		{Name: "src", RootConnectionString: srcConn,
+			Databases: []DatabaseConfig{{Database: "migerr", User: "migerr", Password: "pw",
+				Migrate: &MigrateConfig{TargetServer: "tgt", ConfirmDrop: true}}}},
+		{Name: "tgt", RootConnectionString: tgtConn},
+	}}
+	path := writeTempConfig(t, cfg)
+	runMigration(&cfg, 0, cfg.Servers[0], 0, cfg.Servers[0].Databases[0], path)
+
+	left := readConfig(t, path).Servers[0].Databases
+	if len(left) != 1 || left[0].Migrate == nil || left[0].Migrate.Completed || !strings.Contains(left[0].Migrate.Error, "migerr_reader") {
+		t.Errorf("want the restore error recorded, got %+v", left)
+	}
+	for _, c := range []struct {
+		name string
+		db   *sql.DB
+		want bool
+	}{{"source", sdb, true}, {"target", tdb, false}} {
+		var exists bool
+		if err := c.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='migerr')`).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if exists != c.want {
+			t.Errorf("%s database exists = %v, want %v", c.name, exists, c.want)
+		}
+	}
+}
+
 // A migration that fails after creating the target must remove that copy, so
 // the recorded error stays the real cause and a retry starts clean.
 func TestMigration_FailureRemovesIncompleteTarget(t *testing.T) {

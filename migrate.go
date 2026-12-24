@@ -267,8 +267,9 @@ func (e *pgDumpError) Error() string { return fmt.Sprintf("pg_dump: %v: %s", e.e
 func (e *pgDumpError) Unwrap() error { return e.err }
 
 // migratePostgreSQLData streams pg_dump (source) directly into psql (target).
-// A pg_dump failure is returned as *pgDumpError. psql errors are logged but not
-// returned — verification is the correctness gate.
+// A pg_dump failure is returned as *pgDumpError. Any restore error is returned
+// too: the row-count check can't see a missing index, constraint or grant, and
+// the source may be dropped after a success.
 func migratePostgreSQLData(sourceConnStr, targetConnStr, database string) error {
 	src, err := connStrWithDB(sourceConnStr, database)
 	if err != nil {
@@ -302,10 +303,31 @@ func migratePostgreSQLData(sourceConnStr, targetConnStr, database string) error 
 		_ = restore.Wait()
 		return &pgDumpError{err: err, stderr: dumpErr.String()}
 	}
-	if err := restore.Wait(); err != nil {
-		log.Printf("migrate: psql reported errors (non-fatal, verification decides): %v: %s", err, restoreErr.String())
+	err = restore.Wait()
+	// psql exits 0 after failed statements, so look at what it printed as well.
+	first, count := firstPSQLError(restoreErr.String())
+	if err == nil && count == 0 {
+		return nil
 	}
-	return nil
+	log.Printf("migrate: psql errors restoring %s: %v: %s", database, err, restoreErr.String())
+	if count == 0 {
+		return fmt.Errorf("restore: psql: %w", err)
+	}
+	return fmt.Errorf("restore: %d statement(s) failed, all listed in the log; first: %s", count, first)
+}
+
+// firstPSQLError returns the first ERROR line in psql's stderr and how many
+// there are.
+func firstPSQLError(stderr string) (first string, count int) {
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.Contains(line, "ERROR:") {
+			if count == 0 {
+				first = strings.TrimSpace(line)
+			}
+			count++
+		}
+	}
+	return first, count
 }
 
 func dropPostgreSQLDatabase(rootConnStr, database string) error {
