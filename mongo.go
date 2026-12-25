@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -123,7 +124,9 @@ func mongoToolConfig(connStr string) (string, error) {
 	return f.Name(), nil
 }
 
-func runMongoTool(tool, connStr string, args ...string) error {
+// runMongoTool runs tool with its archive on stdin/stdout; pass nil for the
+// stream it does not use.
+func runMongoTool(tool, connStr string, stdin io.Reader, stdout io.Writer, args ...string) error {
 	cfg, err := mongoToolConfig(connStr)
 	if err != nil {
 		return fmt.Errorf("%s: write config: %w", tool, err)
@@ -131,6 +134,8 @@ func runMongoTool(tool, connStr string, args ...string) error {
 	defer os.Remove(cfg)
 
 	cmd := exec.Command(tool, append([]string{"--config", cfg}, args...)...)
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -139,20 +144,31 @@ func runMongoTool(tool, connStr string, args ...string) error {
 	return nil
 }
 
-func backupMongoDB(connStr, database, destFile string) error {
-	if err := runMongoTool("mongodump", connStr, "--db", database, "--archive="+destFile, "--gzip"); err != nil {
+func backupMongoDB(connStr, database, destFile, key string) error {
+	f, err := createBackup(destFile, key)
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(destFile, 0600); err != nil {
-		return fmt.Errorf("chmod %s: %w", destFile, err)
+	// --archive without a file name writes to stdout.
+	if err := runMongoTool("mongodump", connStr, nil, f, "--db", database, "--archive", "--gzip"); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close backup: %w", err)
 	}
 	log.Printf("MongoDB backup created: %s", destFile)
 	return nil
 }
 
-func restoreMongoDB(connStr, database, backupFile string) error {
+func restoreMongoDB(connStr, database, backupFile, key string) error {
+	f, err := openBackup(backupFile, key)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
 	// --drop: replace existing collections rather than merging into them.
-	if err := runMongoTool("mongorestore", connStr, "--db", database, "--archive="+backupFile, "--gzip", "--drop"); err != nil {
+	if err := runMongoTool("mongorestore", connStr, f, nil, "--db", database, "--archive", "--gzip", "--drop"); err != nil {
 		return err
 	}
 	log.Printf("MongoDB restore completed for database: %s", database)
@@ -176,8 +192,11 @@ func backupMongoServer(config *Config, server DatabaseServer, configPath string,
 		}
 
 		filename := filepath.Join(dir, fmt.Sprintf("%s_%s.archive.gz", db.Database, t.Format("2006-01-02")))
+		if config.BackupEncryptionKey != "" {
+			filename += encryptedSuffix
+		}
 
-		if err := backupMongoDB(server.RootConnectionString, db.Database, filename); err != nil {
+		if err := backupMongoDB(server.RootConnectionString, db.Database, filename, config.BackupEncryptionKey); err != nil {
 			log.Printf("backup: MongoDB %s/%s: %v", server.Name, db.Database, err)
 			os.Remove(filename)
 			continue

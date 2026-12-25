@@ -16,6 +16,7 @@ A Go-based application that automates PostgreSQL, MariaDB/MySQL and MongoDB data
 - **Watch mode**: Continuously monitors config file for changes
 - **Admin web UI**: Optional browser-based interface to add databases and change passwords ([screenshots](#admin-web-ui))
 - **Automated backups**: Scheduled daily or weekly backups with configurable retention (PostgreSQL: `pg_dump`, MariaDB: `mysqldump`, MongoDB: `mongodump`)
+- **Encrypted backups**: Optional encryption with a key from the config ([how to enable](#enabling-encryption))
 - **Auto-restore**: Optionally restores from the newest backup when a database is first created
 - **Kubernetes native**: Works seamlessly with ConfigMaps
 - **PostgreSQL extensions**: Automatically installs specified extensions into each database
@@ -100,6 +101,7 @@ Create a `config.json` file with your database server configurations. You can ma
 
 ### Configuration Fields
 
+- `backup_encryption_key`: Optional passphrase (20+ characters) that encrypts new backups (see [Enabling encryption](#enabling-encryption))
 - `servers`: Array of database server configurations
   - `name`: Friendly name for the server (used in logs and backup directory names)
   - `root_connection_string`: Database connection string with superuser credentials
@@ -725,6 +727,59 @@ backups/
 
 MongoDB backups use the `.archive.gz` extension (mongodump archive format) rather than `.sql.gz`.
 
+### Encryption
+
+Backups are unencrypted by default. With a `backup_encryption_key` set, every new backup is encrypted, for all database types, both on disk and in S3.
+
+#### Enabling encryption
+
+1. **Upgrade the provisioner first**, to a version that supports `backup_encryption_key`. An older version ignores the key, keeps writing unencrypted backups, and drops the key the next time it saves the config.
+
+2. **Generate a key** (any passphrase of at least 20 characters works):
+
+   ```bash
+   openssl rand -hex 32
+   ```
+
+3. **Save the key somewhere other than this host**, such as a password manager. Without it the backups can't be recovered, by you or anyone else.
+
+4. **Add it to the top level of `config.json`**, next to `servers` (not inside a server or database):
+
+   ```json
+   {
+     "backup_encryption_key": "<your key>",
+     "servers": [ ... ]
+   }
+   ```
+
+   Keep the file readable only by the user the provisioner runs as (`chmod 600 config.json`).
+
+5. **Check the log.** In watch mode the change is picked up within seconds; otherwise restart the provisioner. The backup summary should end with:
+
+   ```
+   Backup encryption: true
+   ```
+
+   `WARNING: backups will fail` means the key is too short. Backups then fail rather than being written unencrypted.
+
+The next scheduled backup is encrypted and has an extra `.age` suffix, e.g. `app_db_2024-01-15.sql.gz.age`. Each database still needs `backup.enabled: true`.
+
+#### Restoring
+
+Auto-restore and the migration fallback decrypt automatically. To recover a backup by hand, use the standard [age](https://age-encryption.org) tool, which prompts for the key:
+
+```bash
+age -d app_db_2024-01-15.sql.gz.age | gunzip > app_db.sql             # PostgreSQL, MariaDB
+age -d -o app_db.archive.gz app_db_2024-01-15.archive.gz.age          # MongoDB, for mongorestore --gzip --archive=app_db.archive.gz
+```
+
+#### Good to know
+
+- Existing unencrypted backups, local and in S3, are not converted. They still restore, and age out through `keep_count`. Delete them yourself if they must not stay around.
+- Only one key is used at a time. After changing it, backups made with the old key have to be decrypted by hand with that key, so keep it until they have aged out.
+- To turn encryption off, remove the key. Backups already encrypted then can't be auto-restored until it is set again.
+- The key sits in `config.json`, next to the local backups. It protects copies stored elsewhere (S3), not against someone who can read the config directory.
+
 ### Scheduling
 
 - **Daily**: runs at midnight every day
@@ -807,7 +862,7 @@ What the provisioner needs and what it does and doesn't protect:
 - **`config.json` stores passwords in plain text** unless you use [Kubernetes Secrets Mode](#kubernetes-secrets-mode). The provisioner writes it with mode `0600`; keep it out of git and out of world-readable ConfigMaps.
 - **The admin UI and API use HTTP Basic Auth over plain HTTP.** Anyone on the network path can read the admin password. Put it behind a TLS-terminating reverse proxy or ingress, or keep it on a trusted network. Don't expose it to the internet.
 - **Admin access is full access.** Anyone with the admin password can add servers, read database passwords (Show) and schedule a migration that drops a database.
-- **Backups are unencrypted** SQL dumps, written with mode `0600`. Protect the backups volume and the S3 bucket like the databases themselves.
+- **Backups are unencrypted** unless you set [`backup_encryption_key`](#encryption). They are written with mode `0600`. Without a key, protect the backups volume and the S3 bucket like the databases themselves.
 - **SQL statements are logged with passwords redacted**, including in dry-run mode.
 - Use `sslmode=require` (or stricter) in connection strings when the database isn't on the same host or a trusted network.
 

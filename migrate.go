@@ -214,7 +214,7 @@ func runMigration(config *Config, serverIdx int, source DatabaseServer, dbIdx in
 				fail("source unreachable and no backup found")
 				return
 			}
-			if err := restorePostgreSQL(target.RootConnectionString, db.Database, backupFile); err != nil {
+			if err := restorePostgreSQL(target.RootConnectionString, db.Database, backupFile, config.BackupEncryptionKey); err != nil {
 				fail("restore from backup %s: %v", backupFile, err)
 				return
 			}
