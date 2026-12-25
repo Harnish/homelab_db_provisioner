@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -656,11 +655,10 @@ func healthFor(configPath string, cfg *Config) []serverHealth {
 // database was taken; ok is false when there is none.
 func newestBackupDays(configPath, server, database string, today time.Time) (days int, ok bool) {
 	dir := filepath.Join(filepath.Dir(configPath), "backups", slugify(server), database)
-	files, _ := filepath.Glob(filepath.Join(dir, database+"_*.gz"))
+	files := backupFiles(dir, database, ".gz")
 	if len(files) == 0 {
 		return 0, false
 	}
-	sort.Strings(files)
 	stamp := strings.TrimPrefix(filepath.Base(files[len(files)-1]), database+"_")
 	if len(stamp) < 10 {
 		return 0, false

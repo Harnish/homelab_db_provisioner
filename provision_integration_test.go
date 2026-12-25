@@ -194,8 +194,8 @@ func TestBackupRestorePostgreSQL_Integration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dump := filepath.Join(t.TempDir(), "bak_it_2026-01-01.sql.gz")
-	if err := backupPostgreSQL(root, "bak_it", dump); err != nil {
+	dump := filepath.Join(t.TempDir(), "bak_it_2026-01-01.sql.gz.age")
+	if err := backupPostgreSQL(root, "bak_it", dump, testBackupKey); err != nil {
 		t.Fatalf("backup: %v", err)
 	}
 	if fi, _ := os.Stat(dump); fi.Mode().Perm() != 0600 {
@@ -205,7 +205,7 @@ func TestBackupRestorePostgreSQL_Integration(t *testing.T) {
 	if _, err := bdb.Exec(`DROP TABLE t`); err != nil {
 		t.Fatal(err)
 	}
-	if err := restorePostgreSQL(root, "bak_it", dump); err != nil {
+	if err := restorePostgreSQL(root, "bak_it", dump, testBackupKey); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 	var n int
@@ -234,17 +234,57 @@ func TestBackupRestoreMongoDB_Integration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dump := filepath.Join(t.TempDir(), "bak_it_2026-01-01.archive.gz")
-	if err := backupMongoDB(root, "bak_it", dump); err != nil {
+	dump := filepath.Join(t.TempDir(), "bak_it_2026-01-01.archive.gz.age")
+	if err := backupMongoDB(root, "bak_it", dump, testBackupKey); err != nil {
 		t.Fatalf("backup: %v", err)
 	}
 	if err := coll.Drop(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := restoreMongoDB(root, "bak_it", dump); err != nil {
+	if err := restoreMongoDB(root, "bak_it", dump, testBackupKey); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 	if n, err := coll.CountDocuments(ctx, map[string]int{}); err != nil || n != 1 {
+		t.Fatalf("after restore: n=%d err=%v", n, err)
+	}
+}
+
+func TestBackupRestoreMariaDB_Integration(t *testing.T) {
+	root := os.Getenv("TEST_MARIADB_CONN")
+	if root == "" {
+		t.Skip("TEST_MARIADB_CONN not set")
+	}
+	if _, err := exec.LookPath("mysqldump"); err != nil {
+		t.Skip("mysqldump not installed")
+	}
+	dsn, err := mariaDBDSN(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	defer db.Exec("DROP DATABASE IF EXISTS bak_it")
+	for _, q := range []string{"CREATE DATABASE bak_it", "CREATE TABLE bak_it.t (id INT)", "INSERT INTO bak_it.t VALUES (1), (2)"} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dump := filepath.Join(t.TempDir(), "bak_it_2026-01-01.sql.gz.age")
+	if err := backupMariaDB(root, "bak_it", dump, testBackupKey); err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	if _, err := db.Exec("DROP TABLE bak_it.t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreMariaDB(root, "bak_it", dump, testBackupKey); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM bak_it.t").Scan(&n); err != nil || n != 2 {
 		t.Fatalf("after restore: n=%d err=%v", n, err)
 	}
 }

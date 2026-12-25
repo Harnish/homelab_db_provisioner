@@ -80,6 +80,8 @@ func (s DatabaseServer) IsActive() bool { return s.Active == nil || *s.Active }
 type Config struct {
 	Servers []DatabaseServer `json:"servers"`
 	S3      *S3Config        `json:"s3,omitempty"`
+	// BackupEncryptionKey, if set, is the passphrase new backups are encrypted with (crypt.go).
+	BackupEncryptionKey string `json:"backup_encryption_key,omitempty"`
 }
 
 type DBType int
@@ -266,6 +268,10 @@ func processConfig(config *Config) error {
 	}
 	if !backupFound {
 		log.Println("No backups configured")
+	} else if err := checkBackupKey(config.BackupEncryptionKey); err != nil {
+		log.Printf("WARNING: backups will fail: %v", err)
+	} else {
+		log.Printf("Backup encryption: %t", config.BackupEncryptionKey != "")
 	}
 	log.Println("========================================")
 

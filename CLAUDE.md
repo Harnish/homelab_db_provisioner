@@ -86,6 +86,8 @@ The Dockerfile final stage uses `alpine:3.25` (instead of distroless) to provide
 
 When `Config.S3` is set (top-level `s3` block: `bucket`, `region`, optional `endpoint` for MinIO/S3-compatible targets, optional `prefix`), every successful local backup is also uploaded to `s3://{bucket}/{prefix}/{server-slug}/{database}/{filename}` and pruned to the same `keep_count` as the local copy. S3 credentials come from the environment (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/etc., the AWS SDK default chain) — never from `config.json`. If `restore_on_create` triggers a restore and no local backup file exists (e.g. a fresh container with an empty `backups/` volume), `findNewestBackup` falls back to downloading the newest object from S3. All S3 operations are logged and non-fatal; local backup/restore is unaffected if S3 is unreachable or unconfigured.
 
+Backup encryption (`crypt.go`): with top-level `backup_encryption_key` set, `createBackup` streams dumps through `age` passphrase encryption and the file gets an extra `.age` suffix; `openBackup` decrypts by that suffix, so older plaintext backups still restore. All dump/restore functions go through these two, and all local listing through `backupFiles`. A key under 20 characters fails the backup, never writes plaintext.
+
 ### Dry-run mode
 
 ### Inactive servers

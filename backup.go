@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -104,12 +103,15 @@ func runBackups(config *Config, configPath string, t time.Time, catchUp bool) {
 			}
 
 			filename := filepath.Join(dir, fmt.Sprintf("%s_%s.sql.gz", db.Database, t.Format("2006-01-02")))
+			if config.BackupEncryptionKey != "" {
+				filename += encryptedSuffix
+			}
 
 			var err error
 			if dbType == PostgreSQL {
-				err = backupPostgreSQL(server.RootConnectionString, db.Database, filename)
+				err = backupPostgreSQL(server.RootConnectionString, db.Database, filename, config.BackupEncryptionKey)
 			} else {
-				err = backupMariaDB(server.RootConnectionString, db.Database, filename)
+				err = backupMariaDB(server.RootConnectionString, db.Database, filename, config.BackupEncryptionKey)
 			}
 
 			if err != nil {
@@ -204,15 +206,15 @@ func connStrWithDB(rootConnStr, database string) (string, error) {
 	return u.String(), nil
 }
 
-func backupPostgreSQL(rootConnStr, database, destFile string) error {
+func backupPostgreSQL(rootConnStr, database, destFile, key string) error {
 	connStr, err := connStrWithDB(rootConnStr, database)
 	if err != nil {
 		return err
 	}
 
-	f, err := createPrivate(destFile)
+	f, err := createBackup(destFile, key)
 	if err != nil {
-		return fmt.Errorf("create file: %w", err)
+		return err
 	}
 
 	gz := gzip.NewWriter(f)
@@ -233,15 +235,15 @@ func backupPostgreSQL(rootConnStr, database, destFile string) error {
 	return f.Close()
 }
 
-func backupMariaDB(rootConnStr, database, destFile string) error {
+func backupMariaDB(rootConnStr, database, destFile, key string) error {
 	host, port, user, pass, err := parseMariaDBConn(rootConnStr)
 	if err != nil {
 		return fmt.Errorf("parse connection string: %w", err)
 	}
 
-	f, err := createPrivate(destFile)
+	f, err := createBackup(destFile, key)
 	if err != nil {
-		return fmt.Errorf("create file: %w", err)
+		return err
 	}
 
 	gz := gzip.NewWriter(f)
@@ -305,12 +307,10 @@ func mariaDBDSN(connStr string) (string, error) {
 }
 
 func pruneBackups(dir, database, suffix string, keepCount int) {
-	pattern := filepath.Join(dir, database+"_*"+suffix)
-	files, err := filepath.Glob(pattern)
-	if err != nil || len(files) <= keepCount {
+	files := backupFiles(dir, database, suffix)
+	if len(files) <= keepCount {
 		return
 	}
-	sort.Strings(files)
 	for _, f := range files[:len(files)-keepCount] {
 		if err := os.Remove(f); err != nil {
 			log.Printf("backup: prune %s: %v", f, err)
@@ -332,11 +332,11 @@ func restoreDatabase(config *Config, server DatabaseServer, db DatabaseConfig, c
 
 	var err error
 	if dbType == PostgreSQL {
-		err = restorePostgreSQL(server.RootConnectionString, db.Database, backupFile)
+		err = restorePostgreSQL(server.RootConnectionString, db.Database, backupFile, config.BackupEncryptionKey)
 	} else if dbType == MongoDB {
-		err = restoreMongoDB(server.RootConnectionString, db.Database, backupFile)
+		err = restoreMongoDB(server.RootConnectionString, db.Database, backupFile, config.BackupEncryptionKey)
 	} else {
-		err = restoreMariaDB(server.RootConnectionString, db.Database, backupFile)
+		err = restoreMariaDB(server.RootConnectionString, db.Database, backupFile, config.BackupEncryptionKey)
 	}
 
 	if err != nil {
@@ -349,16 +349,11 @@ func restoreDatabase(config *Config, server DatabaseServer, db DatabaseConfig, c
 func findNewestBackup(config *Config, configPath, serverName, database string, dbType DBType) string {
 	dir := filepath.Join(filepath.Dir(configPath), "backups", slugify(serverName), database)
 
-	var pattern string
+	suffix := ".sql.gz"
 	if dbType == MongoDB {
-		pattern = filepath.Join(dir, database+"_*.archive.gz")
-	} else {
-		pattern = filepath.Join(dir, database+"_*.sql.gz")
+		suffix = ".archive.gz"
 	}
-
-	files, err := filepath.Glob(pattern)
-	if err == nil && len(files) > 0 {
-		sort.Strings(files)
+	if files := backupFiles(dir, database, suffix); len(files) > 0 {
 		return files[len(files)-1]
 	}
 
@@ -381,15 +376,15 @@ func findNewestBackup(config *Config, configPath, serverName, database string, d
 	return localPath
 }
 
-func restorePostgreSQL(rootConnStr, database, backupFile string) error {
+func restorePostgreSQL(rootConnStr, database, backupFile, key string) error {
 	connStr, err := connStrWithDB(rootConnStr, database)
 	if err != nil {
 		return err
 	}
 
-	f, err := os.Open(backupFile)
+	f, err := openBackup(backupFile, key)
 	if err != nil {
-		return fmt.Errorf("open backup: %w", err)
+		return err
 	}
 	defer f.Close()
 
@@ -415,15 +410,15 @@ func restorePostgreSQL(rootConnStr, database, backupFile string) error {
 	return nil
 }
 
-func restoreMariaDB(rootConnStr, database, backupFile string) error {
+func restoreMariaDB(rootConnStr, database, backupFile, key string) error {
 	host, port, user, pass, err := parseMariaDBConn(rootConnStr)
 	if err != nil {
 		return fmt.Errorf("parse connection string: %w", err)
 	}
 
-	f, err := os.Open(backupFile)
+	f, err := openBackup(backupFile, key)
 	if err != nil {
-		return fmt.Errorf("open backup: %w", err)
+		return err
 	}
 	defer f.Close()
 
