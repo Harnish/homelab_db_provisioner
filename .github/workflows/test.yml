@@ -68,11 +68,13 @@ jobs:
         env:
           GOTOOLCHAIN: auto
       # pg_dump must be at least as new as the newest server it dumps.
-      - name: Install PostgreSQL 18 client
+      # The MariaDB client is what the Docker image ships; the runner's own
+      # mysqldump is MySQL's, which can't dump a MariaDB server.
+      - name: Install database clients
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-client-18
+          sudo apt-get install -y postgresql-client-18 mariadb-client
           echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
       - run: go test -tags integration ./...
