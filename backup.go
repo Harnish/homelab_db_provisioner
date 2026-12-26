@@ -247,7 +247,8 @@ func backupMariaDB(rootConnStr, database, destFile, key string) error {
 	}
 
 	gz := gzip.NewWriter(f)
-	cmd := exec.Command("mysqldump", "-h", host, "-P", port, "-u", user, database)
+	// Without --protocol=TCP the client uses a Unix socket for "localhost".
+	cmd := exec.Command("mysqldump", "--protocol=TCP", "-h", host, "-P", port, "-u", user, database)
 	cmd.Env = append(os.Environ(), "MYSQL_PWD="+pass)
 	cmd.Stdout = gz
 	var stderr strings.Builder
@@ -428,7 +429,7 @@ func restoreMariaDB(rootConnStr, database, backupFile, key string) error {
 	}
 	defer gz.Close()
 
-	cmd := exec.Command("mysql", "-h", host, "-P", port, "-u", user, database)
+	cmd := exec.Command("mysql", "--protocol=TCP", "-h", host, "-P", port, "-u", user, database)
 	cmd.Env = append(os.Environ(), "MYSQL_PWD="+pass)
 	cmd.Stdin = gz
 	var stderr strings.Builder
